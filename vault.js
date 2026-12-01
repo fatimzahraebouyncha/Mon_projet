@@ -6,6 +6,10 @@
    avant d'être écrites dans le navigateur : sans le mot de
    passe, elles restent illisibles, même pour une personne qui
    utilise le même navigateur ou qui modifie le stockage local.
+   Les données sont chiffrées avec une clé propre au compte, elle-même
+   verrouillée deux fois : par le mot de passe et par le code de
+   récupération. L'un ou l'autre suffit pour la retrouver, ce qui permet
+   de changer de mot de passe ou de le réinitialiser sans rien perdre.
    La clé n'est jamais écrite en clair dans le stockage durable :
    elle reste en mémoire et, pour survivre à un rechargement de
    l'onglet, dans le stockage de session (effacé à la fermeture
@@ -102,6 +106,41 @@
     return decoder.decode(bytes);
   }
 
+  /* Clé de données aléatoire, verrouillée par le mot de passe et par le code de récupération. */
+  function generateDataKey() {
+    return crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+  }
+
+  async function wrapKey(wrappingKey, dataKey) {
+    const raw = new Uint8Array(await crypto.subtle.exportKey('raw', dataKey));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, wrappingKey, raw));
+    const packed = new Uint8Array(iv.length + cipher.length);
+    packed.set(iv, 0);
+    packed.set(cipher, iv.length);
+    return bytesToBase64(packed);
+  }
+
+  async function unwrapKey(wrappingKey, wrapped) {
+    const packed = base64ToBytes(String(wrapped));
+    const raw = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: packed.subarray(0, 12) }, wrappingKey, packed.subarray(12));
+    return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
+  }
+
+  /* Code de récupération : 16 caractères faciles à recopier (sans 0/O ni 1/I). */
+  const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  function newRecoveryCode() {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    const chars = Array.from(bytes, byte => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join('');
+    return `TM-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}-${chars.slice(12, 16)}`;
+  }
+
+  function normalizeRecoveryCode(value) {
+    let clean = String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (clean.length === 18 && clean.startsWith('TM')) clean = clean.slice(2);
+    return clean;
+  }
+
   function isEncrypted(value) {
     return typeof value === 'string' && value.startsWith(PREFIX);
   }
@@ -138,6 +177,11 @@
     encrypt,
     decrypt,
     isEncrypted,
+    generateDataKey,
+    wrapKey,
+    unwrapKey,
+    newRecoveryCode,
+    normalizeRecoveryCode,
     remember,
     recall,
     forget
