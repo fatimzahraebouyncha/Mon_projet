@@ -1,5 +1,5 @@
 /* =========================================================
-   TrackMoney — application commerçant (prototype autonome)
+   Tahanout — application commerçant (prototype autonome)
    Données stockées localement dans le navigateur.
    ========================================================= */
 'use strict';
@@ -12,7 +12,7 @@ const SESSION_KEY = 'sika.session.v1';
 const LANGUAGE_KEY = 'sika.lang.v1';
 const AI_STORAGE_KEY = 'sika.ai.v1'; // ancienne clé globale (migration)
 const DEMO_USER_ID = 'demo';
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 let CURRENCY = 'FCFA';
 const CURRENCIES = ['FCFA', 'MAD', 'EUR', 'USD', 'GHS', 'NGN'];
 // Valeur approximative d'une unité en FCFA : sert uniquement à adapter les seuils
@@ -129,7 +129,7 @@ function uid(prefix) {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function getInitials(name, fallback = 'TM') {
+function getInitials(name, fallback = 'TA') {
   const words = String(name || '').trim().split(/\s+/).filter(Boolean);
   if (!words.length) return fallback;
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
@@ -139,7 +139,7 @@ function getInitials(name, fallback = 'TM') {
 function getBusinessInitials(name) {
   const ignored = new Set(['chez', 'de', 'du', 'des', 'la', 'le', 'les', 'et']);
   const words = String(name || '').trim().split(/\s+/).filter(word => word && !ignored.has(word.toLowerCase()));
-  if (!words.length) return 'TM';
+  if (!words.length) return 'TA';
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
   return `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase();
 }
@@ -1154,7 +1154,7 @@ async function createNewRecoveryCode() {
   }
 }
 
-/* Importe une sauvegarde JSON exportée depuis TrackMoney dans le compte connecté. */
+/* Importe une sauvegarde JSON exportée depuis Tahanout dans le compte connecté. */
 async function importBackupFile(file) {
   if (!file || !state) return;
   if (!activeSession || activeSession.mode !== 'account') {
@@ -1172,9 +1172,9 @@ async function importBackupFile(file) {
     parsed = null;
   }
   const { application, version, exportedAt, ...data } = parsed && typeof parsed === 'object' ? parsed : {};
-  const candidate = ['TrackMoney', 'Sika'].includes(application) ? normalizeLoadedState(data, activeSession.userId) : null;
+  const candidate = ['Tahanout', 'TrackMoney', 'Sika'].includes(application) ? normalizeLoadedState(data, activeSession.userId) : null;
   if (!candidate) {
-    showToast('Sauvegarde non reconnue', 'Choisissez un fichier de sauvegarde exporté depuis TrackMoney (.json).', 'error');
+    showToast('Sauvegarde non reconnue', 'Choisissez un fichier de sauvegarde exporté depuis Tahanout (.json).', 'error');
     return;
   }
   candidate.documents.forEach(doc => {
@@ -1418,8 +1418,8 @@ function wipeRenderedData() {
   const recoveryValue = $('#recoveryCodeValue');
   if (recoveryValue) recoveryValue.textContent = '';
   [['#sidebarBusinessName', 'Mon commerce'], ['#sidebarBusinessCity', ''], ['#sidebarUserName', 'Commerçant'],
-    ['#topbarUserName', 'Commerçant'], ['#sidebarBusinessAvatar', 'TM'], ['#sidebarUserAvatar', 'TM'],
-    ['#topbarUserAvatar', 'TM'], ['#navTransactionCount', '0']].forEach(([selector, value]) => {
+    ['#topbarUserName', 'Commerçant'], ['#sidebarBusinessAvatar', 'TA'], ['#sidebarUserAvatar', 'TA'],
+    ['#topbarUserAvatar', 'TA'], ['#navTransactionCount', '0']].forEach(([selector, value]) => {
     const element = $(selector);
     if (element) element.textContent = value;
   });
@@ -1436,7 +1436,7 @@ function showAuthScreen() {
   if (onboarding) onboarding.hidden = true;
   if (auth) auth.hidden = false;
   document.documentElement.classList.remove('has-session');
-  document.title = `TrackMoney — ${SikaI18n.tr('Votre activité, en toute clarté')}`;
+  document.title = `Tahanout — ${SikaI18n.tr('Votre activité, en toute clarté')}`;
   try { history.replaceState(null, '', '#overview'); } catch (error) { /* iframe sans origine */ }
   switchAuthTab('login');
   if (pendingLoginIdentifier) {
@@ -1482,7 +1482,7 @@ async function handleLoginSubmit(event) {
   setButtonBusy(button, true);
   try {
     const result = await loginWithPassword(identifier, password);
-    showToast('Connexion réussie', 'Bon retour sur TrackMoney.');
+    showToast('Connexion réussie', 'Bon retour sur Tahanout.');
     if (result.needsOnboarding) showOnboarding();
     else enterApp();
     showRecoveryCode(result.recoveryCode);
@@ -1537,7 +1537,7 @@ async function handleRecoverSubmit(event) {
   const button = event.target.querySelector('button[type="submit"]');
   clearAuthErrors();
   if (!isValidIdentifier(normalizeIdentifier(identifier))) return setAuthError(errorElement, 'Indiquez un e-mail ou un numéro de téléphone valide.');
-  if (Vault.normalizeRecoveryCode(code).length !== 16) return setAuthError(errorElement, 'Le code de récupération contient 16 caractères (ex. TM-7K2P-9QXA-4MFD-8HRT).');
+  if (Vault.normalizeRecoveryCode(code).length !== 16) return setAuthError(errorElement, 'Le code de récupération contient 16 caractères (ex. TH-7K2P-9QXA-4MFD-8HRT).');
   if (String(password).length < 6) return setAuthError(errorElement, 'Mot de passe trop court (6 caractères minimum).');
   if (password !== confirmation) return setAuthError(errorElement, 'Les mots de passe ne correspondent pas.');
   setButtonBusy(button, true);
@@ -1558,7 +1558,7 @@ async function handleRecoverSubmit(event) {
 function handleDemoClick() {
   startDemoSession();
   enterApp();
-  showToast('Mode démo activé', 'Explorez TrackMoney avec les données d’Awa Diallo.');
+  showToast('Mode démo activé', 'Explorez Tahanout avec les données d’Awa Diallo.');
 }
 
 function handleOnboardingSubmit(event) {
@@ -1591,7 +1591,7 @@ function handleOnboardingSubmit(event) {
   CURRENCY = state.currency;
   saveState();
   enterApp();
-  showToast('Bienvenue sur TrackMoney', 'Votre espace commerçant est prêt.');
+  showToast('Bienvenue sur Tahanout', 'Votre espace commerçant est prêt.');
 }
 
 function bindAuthEvents() {
@@ -1898,7 +1898,7 @@ function getChecklistItems(activeMonths = null) {
   manual.push({
     key: 'history',
     label: '6 mois d’activité documentés',
-    hint: months >= 6 ? 'Ajouté et vérifié par TrackMoney' : `${months} mois sur 6 disponibles`,
+    hint: months >= 6 ? 'Ajouté et vérifié par Tahanout' : `${months} mois sur 6 disponibles`,
     icon: 'clock',
     auto: true,
     done: months >= 6
@@ -2152,7 +2152,7 @@ function updateChrome() {
     item.classList.toggle('is-active', item.dataset.view === currentView);
   });
 
-  document.title = `${SikaI18n.tr(PAGE_TITLES[currentView] || 'TrackMoney')} — TrackMoney`;
+  document.title = `${SikaI18n.tr(PAGE_TITLES[currentView] || 'Tahanout')} — Tahanout`;
   const notificationDot = $('.notification-dot');
   if (notificationDot) notificationDot.style.display = state.preferences.notifications ? '' : 'none';
   renderNotificationList();
@@ -2460,7 +2460,7 @@ function renderOverview() {
       <article class="insight-card">
         <div class="insight-top">
           <span class="insight-icon">${icon('sparkles')}</span>
-          <span class="insight-kicker">L’œil de TrackMoney</span>
+          <span class="insight-kicker">L’œil de Tahanout</span>
           <span class="insight-live">analyse à jour</span>
         </div>
         <h2 class="insight-title">${escapeHTML(insight.title)}</h2>
@@ -2793,7 +2793,7 @@ function exportTransactionsCSV(list = getFilteredTransactions()) {
     ])
   ];
   const csv = '\ufeff' + rows.map(row => row.map(value => `"${String(value ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
-  downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), `trackmoney-transactions-${todayISO()}.csv`);
+  downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), `tahanout-transactions-${todayISO()}.csv`);
   showToast('Export prêt', `${list.length} opération${list.length > 1 ? 's' : ''} exportée${list.length > 1 ? 's' : ''} au format CSV.`);
 }
 
@@ -3060,7 +3060,7 @@ function renderScannerHeader() {
       <div class="page-head-main">
         <p class="eyebrow">Lecture intelligente</p>
         <h1 class="page-title" id="scannerTitle">Scanner un document<em>.</em></h1>
-        <p class="page-subtitle">Photographiez un reçu ou une facture. TrackMoney lit les montants, la date et le fournisseur, puis range tout au bon endroit.</p>
+        <p class="page-subtitle">Photographiez un reçu ou une facture. Tahanout lit les montants, la date et le fournisseur, puis range tout au bon endroit.</p>
       </div>
       <div class="page-actions">
         <span class="private-label">${icon('lock')} Traitement local et privé</span>
@@ -3113,7 +3113,7 @@ function uploadIdleHTML() {
 function howItWorksHTML() {
   return `
     <article class="card how-card">
-      <h2>Ce que TrackMoney fait pour vous</h2>
+      <h2>Ce que Tahanout fait pour vous</h2>
       <p class="how-sub">Trois secondes de lecture, zéro ressaisie.</p>
       <div class="how-steps">
         <div class="how-step">
@@ -3122,7 +3122,7 @@ function howItWorksHTML() {
         </div>
         <div class="how-step">
           <span class="how-step-number">02</span>
-          <span class="how-step-copy"><strong>TrackMoney extrait l’essentiel</strong><p>Montant, date, commerçant, catégorie et détail des articles.</p></span>
+          <span class="how-step-copy"><strong>Tahanout extrait l’essentiel</strong><p>Montant, date, commerçant, catégorie et détail des articles.</p></span>
         </div>
         <div class="how-step">
           <span class="how-step-number">03</span>
@@ -3175,7 +3175,7 @@ function analysisPanelHTML() {
         <span class="analysis-pulse">${icon('sparkles')}</span>
         <div>
           <h2>Lecture en cours…</h2>
-          <p>TrackMoney identifie les informations utiles de votre document.</p>
+          <p>Tahanout identifie les informations utiles de votre document.</p>
         </div>
       </div>
       <div class="analysis-progress"><span style="width:${Math.max(8, Math.min(100, progress.pct))}%"></span></div>
@@ -3227,7 +3227,7 @@ function scanResultPanelHTML() {
           <span class="confidence-icon">${icon('check')}</span>
           <div>
             <strong>Extraction terminée</strong>
-            <small>TrackMoney a identifié ${extraction.amount ? 'le montant' : 'les informations principales'} et la date du document.</small>
+            <small>Tahanout a identifié ${extraction.amount ? 'le montant' : 'les informations principales'} et la date du document.</small>
           </div>
           <span class="confidence-value">${extraction.confidence || 0} %</span>
         </div>`}
@@ -4220,7 +4220,7 @@ function buildReportNarrative({ period, current, previous, breakdown, topExpense
   if (readiness.checklistDone < 5) recommendations.push(`Complétez les ${5 - readiness.checklistDone} pièce${5 - readiness.checklistDone > 1 ? 's' : ''} manquante${5 - readiness.checklistDone > 1 ? 's' : ''} de votre dossier.`);
   recommendations.push(`Gardez une réserve équivalente à ${current.expense > 0 ? Math.max(1, Math.ceil(current.expense / Math.max(1, current.income || 1))) : 1} mois de dépenses pour absorber les imprévus.`);
 
-  const plain = `Rapport financier TrackMoney — ${period.label}\n\n${paragraphs.map(stripHTML).join('\n\n')}\n\nPoints d’attention :\n${attentions.map(item => `- ${item}`).join('\n')}\n\nRecommandations :\n${recommendations.map(item => `- ${item}`).join('\n')}`;
+  const plain = `Rapport financier Tahanout — ${period.label}\n\n${paragraphs.map(stripHTML).join('\n\n')}\n\nPoints d’attention :\n${attentions.map(item => `- ${item}`).join('\n')}\n\nRecommandations :\n${recommendations.map(item => `- ${item}`).join('\n')}`;
 
   return { paragraphs, attentions, recommendations, plain, quality };
 }
@@ -4253,7 +4253,7 @@ function reportCoreHTML(data, printMode = false) {
       <div class="report-brand">
         <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M8 23v-6M15 23V10M22 23V5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></svg></span>
         <span class="report-brand-copy">
-          <strong>trackmoney.</strong>
+          <strong>tahanout.</strong>
           <small>Votre activité, en toute clarté</small>
         </span>
       </div>
@@ -4298,7 +4298,7 @@ function reportCoreHTML(data, printMode = false) {
     </div>
 
     <section class="report-section">
-      <div class="report-section-head"><h3>Lecture de TrackMoney</h3><span>${data.quality}/10 de fiabilité</span></div>
+      <div class="report-section-head"><h3>Lecture de Tahanout</h3><span>${data.quality}/10 de fiabilité</span></div>
       <div class="report-narrative">
         <div class="ai-narrative-head">
           <span class="ai-mark">${icon('sparkles')}</span>
@@ -4342,7 +4342,7 @@ function reportCoreHTML(data, printMode = false) {
     </div>
 
     <div class="report-footer">
-      <span>Rapport généré par <strong>TrackMoney</strong> le ${todayLongLabel()} · données déclaratives de l’activité</span>
+      <span>Rapport généré par <strong>Tahanout</strong> le ${todayLongLabel()} · données déclaratives de l’activité</span>
       <span>${escapeHTML(state.profile.business)} · ${escapeHTML(state.profile.city)}, ${escapeHTML(state.profile.country)}</span>
     </div>`;
 }
@@ -4584,13 +4584,13 @@ function renderFinancing() {
           <div class="readiness-list">${readinessComponentsHTML(readiness)}</div>
           <div class="financing-tip">
             ${icon('sparkles')}
-            <p><strong>Le conseil de TrackMoney :</strong> ${readiness.docs < 4 ? 'ajoutez quelques reçus de ventes récentes. La régularité des preuves pèse plus lourd qu’un seul gros chiffre.' : 'votre historique est déjà lisible. Concentrez-vous sur les pièces administratives encore manquantes.'}</p>
+            <p><strong>Le conseil de Tahanout :</strong> ${readiness.docs < 4 ? 'ajoutez quelques reçus de ventes récentes. La régularité des preuves pèse plus lourd qu’un seul gros chiffre.' : 'votre historique est déjà lisible. Concentrez-vous sur les pièces administratives encore manquantes.'}</p>
           </div>
         </section>
 
         <section class="card financing-card">
           <div class="financing-card-head">
-            <div><h2>Complétez les pièces</h2><p>Cochez ce que vous avez déjà, TrackMoney met à jour votre score.</p></div>
+            <div><h2>Complétez les pièces</h2><p>Cochez ce que vous avez déjà, Tahanout met à jour votre score.</p></div>
             <span class="status-pill neutral">${readiness.checklistDone}/5</span>
           </div>
           ${checklistHTML(readiness)}
@@ -4676,7 +4676,7 @@ function openDossierDialog() {
       <div class="dossier-preview-head">
         <div class="dossier-preview-brand">
           <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M8 23v-6M15 23V10M22 23V5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></svg></span>
-          <strong>trackmoney.</strong>
+          <strong>tahanout.</strong>
         </div>
         <div class="dossier-preview-meta">
           <span>Dossier de financement</span>
@@ -4730,7 +4730,7 @@ function printDossier() {
         <div class="report-letterhead">
           <div class="report-brand">
             <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M8 23v-6M15 23V10M22 23V5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></svg></span>
-            <span class="report-brand-copy"><strong>trackmoney.</strong><small>Dossier de financement</small></span>
+            <span class="report-brand-copy"><strong>tahanout.</strong><small>Dossier de financement</small></span>
           </div>
           <div class="report-letterhead-meta">
             <span class="report-kind">Dossier de financement</span>
@@ -4747,14 +4747,14 @@ function printDossier() {
           <div class="report-kpi"><span>Chiffre d’affaires / 6 mois</span><strong>${formatNumber(readiness.semester.income)} <small>${escapeHTML(CURRENCY)}</small></strong><em>${readiness.activeMonths} mois documentés</em></div>
           <div class="report-kpi"><span>Capacité mensuelle</span><strong>${formatNumber(suggested.monthlyCapacity)} <small>${escapeHTML(CURRENCY)}</small></strong><em>plafond indicatif</em></div>
         </div>
-        <section class="report-section"><div class="report-section-head"><h3>Synthèse de l’activité</h3><span>Analyse TrackMoney</span></div>
+        <section class="report-section"><div class="report-section-head"><h3>Synthèse de l’activité</h3><span>Analyse Tahanout</span></div>
           <div class="report-narrative"><p>${escapeHTML(state.profile.business)} exerce une activité de commerce de proximité documentée sur ${readiness.activeMonths} mois. Les encaissements enregistrés sur les six derniers mois s’élèvent à <strong>${formatAmount(readiness.semester.income)}</strong>, pour un bénéfice net cumulé de <strong>${formatAmount(readiness.semester.net)}</strong>. Le bénéfice mensuel moyen retenu est de <strong>${formatAmount(readiness.avgMonthlyNet)}</strong>.</p><p>La demande simulée porte sur <strong>${formatAmount(simulation.amount)}</strong> remboursables sur ${simulation.months} mois, avec une mensualité estimée à <strong>${formatAmount(simulation.monthlyPayment)}</strong>. Cette mensualité représente ${formatPercent(simulation.ratio)} % du bénéfice mensuel moyen.</p></div>
         </section>
         <div class="report-bottom-grid">
           <section><div class="report-section-head"><h3>Score de préparation</h3><span>${readiness.score}/100</span></div>${components}</section>
           <section><div class="report-section-head"><h3>Documents disponibles</h3><span>${state.documents.length}</span></div>${docList ? `<ul style="font-size:9px;line-height:1.8;color:#52665c;padding-left:14px">${docList}</ul>` : '<p style="font-size:9px;color:#6f8078">Aucun document disponible.</p>'}</section>
         </div>
-        <div class="report-footer"><span>Document généré par <strong>TrackMoney</strong> · données déclaratives de l’activité</span><span>Ne constitue pas une offre de crédit.</span></div>
+        <div class="report-footer"><span>Document généré par <strong>Tahanout</strong> · données déclaratives de l’activité</span><span>Ne constitue pas une offre de crédit.</span></div>
       </article>
     </div>`;
   closeDialog('dossierDialog');
@@ -5227,7 +5227,7 @@ function agentReportText(data = buildAgentReportData()) {
   const { period, months, forecast, anomalies, readiness, totals, missing, recommendations } = data;
   const lines = [];
   lines.push(`RAPPORT FINANCIER — ${state.profile.business}`);
-  lines.push(`${todayLongLabel()} · généré par l’assistant TrackMoney · montants en ${CURRENCY}`);
+  lines.push(`${todayLongLabel()} · généré par l’assistant Tahanout · montants en ${CURRENCY}`);
   lines.push('');
   lines.push('1. SITUATION DU MOIS');
   lines.push(`• Ventes : ${formatAmount(period.current.income)} · Dépenses : ${formatAmount(period.current.expense)} · Résultat : ${formatAmount(period.current.net)}`);
@@ -5478,7 +5478,7 @@ function agentAnalysisHTML() {
         </div>
       </div>
       ${agentState.busy === 'analysis'
-        ? `<div class="agent-typing"><span></span><span></span><span></span><em>TrackMoney analyse vos chiffres…</em></div>`
+        ? `<div class="agent-typing"><span></span><span></span><span></span><em>Tahanout analyse vos chiffres…</em></div>`
         : `<div class="agent-ai-text">${miniMarkdown(agentState.analysis)}</div>`}
     </section>`;
 }
@@ -5583,7 +5583,7 @@ function renderAssistant() {
   page.innerHTML = `
     <div class="page-head">
       <div class="page-head-main">
-        <p class="eyebrow">${SikaI18n.tr('Assistant TrackMoney')}</p>
+        <p class="eyebrow">${SikaI18n.tr('Assistant Tahanout')}</p>
         <h1 class="page-title" id="assistantTitle">${SikaI18n.tr('Votre copilote financier')}<em>.</em></h1>
         <p class="page-subtitle">${SikaI18n.tr('Dettes et créances, alertes, prévision de trésorerie et rapport prêt à présenter — avec ou sans IA connectée.')}</p>
       </div>
@@ -5765,14 +5765,14 @@ function agentSystemPrompt() {
     ar: 'arabe standard moderne'
   }[SikaI18n.getLanguage()] || 'français';
   return [
-    'Tu es TrackMoney, l’assistant financier personnel d’un petit commerce de proximité.',
+    'Tu es Tahanout, l’assistant financier personnel d’un petit commerce de proximité.',
     'Tu t’adresses à une commerçante qui n’est pas comptable : langage simple, phrases courtes, ton bienveillant et concret.',
     `Tu réponds toujours en ${languageName} et tu utilises la devise ${CURRENCY}.`,
     'Tu cites uniquement les chiffres présents dans les données fournies : tu n’inventes jamais de montants.',
     'Tu es prudent : tu privilégies la trésorerie, la régularité et la réduction des risques.',
     'Quand une information manque pour conclure, tu le dis et tu indiques précisément quoi compléter.',
     'Tu termines tes analyses par une courte liste d’actions concrètes à faire cette semaine.',
-    'Si on te demande comment faire quelque chose dans l’application, réponds en t’appuyant sur ce guide de TrackMoney :',
+    'Si on te demande comment faire quelque chose dans l’application, réponds en t’appuyant sur ce guide de Tahanout :',
     helpGuideText()
   ].join(' ');
 }
@@ -5827,7 +5827,7 @@ async function runAgentAnalysis() {
     });
     agentState.analysis = text;
     agentState.analysisAt = new Date();
-    showToast('Analyse terminée', 'TrackMoney a analysé vos finances et listé ses recommandations.');
+    showToast('Analyse terminée', 'Tahanout a analysé vos finances et listé ses recommandations.');
   } catch (error) {
     showToast('Analyse impossible', error.message, 'error');
   } finally {
@@ -5950,7 +5950,7 @@ function agentReportPrintHTML() {
     <article class="print-page agent-print">
       <header class="agent-print-head">
         <div>
-          <p class="agent-print-brand">trackmoney.</p>
+          <p class="agent-print-brand">tahanout.</p>
           <h1>Rapport financier</h1>
           <p>${escapeHTML(state.profile.business)} · ${escapeHTML(state.profile.owner)} · ${escapeHTML([state.profile.city, state.profile.country].filter(Boolean).join(', '))}</p>
         </div>
@@ -5961,7 +5961,7 @@ function agentReportPrintHTML() {
       </header>
       <pre class="agent-print-text">${escapeHTML(text)}</pre>
       ${aiText ? `<h2 class="agent-print-sub">Lecture de l’assistant IA (${escapeHTML(aiModelLabel())})</h2><pre class="agent-print-text">${escapeHTML(aiText)}</pre>` : ''}
-      <footer class="agent-print-foot">Rapport généré localement par TrackMoney — document de travail à remettre à votre banque ou organisme de financement.</footer>
+      <footer class="agent-print-foot">Rapport généré localement par Tahanout — document de travail à remettre à votre banque ou organisme de financement.</footer>
     </article>`;
 }
 
@@ -6069,12 +6069,12 @@ function renderSettings() {
         <section class="card settings-card">
           <div class="settings-card-head">
             <span class="settings-head-icon">${icon('settings')}</span>
-            <div><h2>Préférences</h2><p>Adaptez le comportement de TrackMoney à votre quotidien.</p></div>
+            <div><h2>Préférences</h2><p>Adaptez le comportement de Tahanout à votre quotidien.</p></div>
           </div>
           <div class="preference-list">
             ${preferenceRowHTML('notifications', 'Notifications et rappels', 'Recevoir un rappel lorsqu’un justificatif manque.', state.preferences.notifications)}
             ${preferenceRowHTML('autoCategorize', 'Tri automatique des reçus', 'Classer automatiquement les documents par catégorie.', state.preferences.autoCategorize)}
-            ${preferenceRowHTML('aiInsights', 'Analyses et conseils', 'Afficher l’œil de TrackMoney et les recommandations personnalisées.', state.preferences.aiInsights)}
+            ${preferenceRowHTML('aiInsights', 'Analyses et conseils', 'Afficher l’œil de Tahanout et les recommandations personnalisées.', state.preferences.aiInsights)}
           </div>
           <div class="settings-note">${icon('sparkles')} L’extraction et l’analyse fonctionnent directement dans votre navigateur.</div>
         </section>
@@ -6116,7 +6116,7 @@ function renderSettings() {
             <div><h2>Compte</h2><p>Votre session et vos données locales.</p></div>
           </div>
           <div class="account-panel">
-            <span class="account-avatar">${escapeHTML(getInitials(profile.owner || activeSession?.identifier || 'TrackMoney', 'TM'))}</span>
+            <span class="account-avatar">${escapeHTML(getInitials(profile.owner || activeSession?.identifier || 'Tahanout', 'TA'))}</span>
             <div class="account-copy">
               <strong>${activeSession?.mode === 'demo' ? '<span>Mode démo</span>' : escapeHTML(activeSession?.identifier || 'Compte local')}</strong>
               <small>${activeSession?.mode === 'demo' ? '<span>Données fictives — aucun compte réel</span>' : `<span>Connecté en tant que</span> ${escapeHTML(profile.owner || profile.business || 'commerçant')}`}</small>
@@ -6146,7 +6146,7 @@ function renderSettings() {
             </button>
             ${activeSession?.mode === 'account' ? `<button type="button" class="data-action" data-action="import-backup">
               <span class="data-action-icon">${icon('upload')}</span>
-              <span class="data-action-copy"><strong>Importer une sauvegarde</strong><small>Fichier JSON exporté depuis TrackMoney</small></span>
+              <span class="data-action-copy"><strong>Importer une sauvegarde</strong><small>Fichier JSON exporté depuis Tahanout</small></span>
               ${icon('chevron-right')}
             </button>
             <input type="file" id="importBackupInput" accept="application/json,.json" hidden>` : ''}
@@ -6167,10 +6167,10 @@ function renderSettings() {
         <section class="about-card">
           <div class="about-logo-row">
             <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M8 23v-6M15 23V10M22 23V5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></svg></span>
-            <strong>trackmoney.</strong>
+            <strong>tahanout.</strong>
           </div>
           <h3>Une identité financière pour les petits commerces.</h3>
-          <p>TrackMoney transforme les reçus, les ventes et les dépenses du quotidien en une comptabilité claire et en un dossier de financement crédible.</p>
+          <p>Tahanout transforme les reçus, les ventes et les dépenses du quotidien en une comptabilité claire et en un dossier de financement crédible.</p>
           <div class="about-meta">${icon('info')} Version ${APP_VERSION} · prototype commerçant</div>
         </section>
       </div>
@@ -6195,12 +6195,12 @@ function saveSettingsForm() {
 
 function exportStateJSON() {
   const payload = {
-    application: 'TrackMoney',
+    application: 'Tahanout',
     version: APP_VERSION,
     exportedAt: new Date().toISOString(),
     ...state
   };
-  downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `trackmoney-donnees-${todayISO()}.json`);
+  downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `tahanout-donnees-${todayISO()}.json`);
   showToast('Données exportées', 'Le fichier JSON contient vos opérations, documents et préférences.');
 }
 
@@ -6704,7 +6704,7 @@ function handleGlobalChange(event) {
     saveState(true);
     updateChrome();
     if (key === 'notifications' && target.checked) {
-      showToast('Notifications activées', 'TrackMoney vous rappellera quand un justificatif manque.');
+      showToast('Notifications activées', 'Tahanout vous rappellera quand un justificatif manque.');
     }
     return;
   }
@@ -6716,7 +6716,7 @@ function handleGlobalChange(event) {
     } else if (target.checked) {
       showToast('Assistant IA activé', 'Analyses, rapport et lecture des reçus par Claude sont disponibles.');
     } else {
-      showToast('Assistant IA désactivé', 'TrackMoney repasse en analyse locale, 100 % dans votre navigateur.');
+      showToast('Assistant IA désactivé', 'Tahanout repasse en analyse locale, 100 % dans votre navigateur.');
     }
     renderSettings();
     return;

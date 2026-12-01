@@ -1,5 +1,5 @@
 /* =========================================================
-   TrackMoney — coffre-fort local, un par compte
+   Tahanout — coffre-fort local, un par compte
    Chaque compte possède sa propre clé, dérivée de son mot de
    passe (PBKDF2-SHA-256, sel propre au compte). Les données du
    compte sont compressées puis chiffrées (AES-GCM 256 bits)
@@ -132,12 +132,12 @@
   function newRecoveryCode() {
     const bytes = crypto.getRandomValues(new Uint8Array(16));
     const chars = Array.from(bytes, byte => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join('');
-    return `TM-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}-${chars.slice(12, 16)}`;
+    return `TH-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}-${chars.slice(12, 16)}`;
   }
 
   function normalizeRecoveryCode(value) {
     let clean = String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (clean.length === 18 && clean.startsWith('TM')) clean = clean.slice(2);
+    if (clean.length === 18 && (clean.startsWith('TH') || clean.startsWith('TM'))) clean = clean.slice(2);
     return clean;
   }
 

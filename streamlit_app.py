@@ -1,4 +1,4 @@
-"""TrackMoney — point d'entrée Streamlit.
+"""Tahanout — point d'entrée Streamlit.
 
 Ce fichier sert le prototype statique (index.html + CSS + JS) dans un composant
 Streamlit, afin de pouvoir le déployer sur Streamlit Community Cloud.
@@ -21,7 +21,7 @@ import streamlit.components.v1 as components
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent
 
-APP_TITLE = "TrackMoney — Votre activité, en toute clarté"
+APP_TITLE = "Tahanout — Votre activité, en toute clarté"
 APP_ICON = "🧾"
 CSS_FILES = ("styles.css", "pages.css", "screens.css", "auth.css", "theme.css")
 JS_FILES = ("i18n.js", "vault.js", "partners.js", "helpdesk.js", "app.js")

@@ -1,6 +1,6 @@
-# TrackMoney — Votre activité, en toute clarté
+# Tahanout — Votre activité, en toute clarté
 
-TrackMoney est un **assistant comptable privé pour petits commerçants et microentreprises**.
+Tahanout est un **assistant comptable privé pour petits commerçants et microentreprises**.
 Il transforme les reçus, factures et ventes du quotidien en une comptabilité claire, un
 tableau de bord lisible, des **états de synthèse** et un **dossier de financement**
 présentable à une banque ou une institution de microfinance.
@@ -217,7 +217,7 @@ vérité, rien n'est dupliqué).
    ```bash
    git init
    git add .
-   git commit -m "TrackMoney — prototype"
+   git commit -m "Tahanout — prototype"
    git branch -M main
    git remote add origin https://github.com/<compte>/Mon_projet.git
    git push -u origin main
@@ -276,6 +276,12 @@ pas modifiées) :
    qu'aucune opération n'existe.
 7. **Erreurs de formulaire invisibles** dans la fenêtre des dettes et créances.
 8. « Tous vérifiés » s'affichait même quand des documents restaient à vérifier.
+
+## Version 2.4
+
+- **Nouveau nom : Tahanout** (anciennement TrackMoney). Les comptes et les données existants
+  ne changent pas, et les sauvegardes exportées depuis TrackMoney s'importent toujours.
+- Les nouveaux codes de récupération commencent par `TH-` ; les anciens codes `TM-` restent valables.
 
 ## Version 2.3
 
@@ -358,5 +364,5 @@ mon_projet/
 └── README.md
 ```
 
-Application : **TrackMoney 2.3.0** · comptes chiffrés et isolés, trois langues, devise au choix,
+Application : **Tahanout 2.4.0** · comptes chiffrés et isolés, trois langues, devise au choix,
 clients & fournisseurs, données de démonstration relatives à la date du jour.

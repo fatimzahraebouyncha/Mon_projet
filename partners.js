@@ -1,5 +1,5 @@
 /* =========================================================
-   TrackMoney — clients, fournisseurs, dettes et paiements
+   Tahanout — clients, fournisseurs, dettes et paiements
    Les fiches (state.contacts) appartiennent au compte connecté,
    comme tout le reste de ses données. Les dettes (à payer) et
    créances (à recevoir) sont reliées à une fiche et gardent

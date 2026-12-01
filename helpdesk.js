@@ -1,5 +1,5 @@
 /* =========================================================
-   TrackMoney — aide intégrée de l'assistant
+   Tahanout — aide intégrée de l'assistant
    Répond sans connexion ni clé API : comment faire dans l'app,
    conseils simples de gestion, et questions sur les chiffres du
    compte connecté (calculés uniquement sur ses propres données).
