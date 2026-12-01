@@ -1,5 +1,5 @@
 /* =========================================================
-   Sika — accueil, authentification, onboarding, démo, RTL
+   TrackMoney — accueil, authentification, onboarding, démo, RTL
    ========================================================= */
 [hidden] { display: none !important; }
 html.has-session #authScreen { display: none !important; }
