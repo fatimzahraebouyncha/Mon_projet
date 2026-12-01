@@ -1,4 +1,4 @@
-"""Sika — point d'entrée Streamlit.
+"""TrackMoney — point d'entrée Streamlit.
 
 Ce fichier sert le prototype statique (index.html + CSS + JS) dans un composant
 Streamlit, afin de pouvoir le déployer sur Streamlit Community Cloud.
@@ -21,10 +21,10 @@ import streamlit.components.v1 as components
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent
 
-APP_TITLE = "Sika — Votre activité, en toute clarté"
+APP_TITLE = "TrackMoney — Votre activité, en toute clarté"
 APP_ICON = "🧾"
 CSS_FILES = ("styles.css", "pages.css", "screens.css", "auth.css")
-JS_FILES = ("i18n.js", "app.js")
+JS_FILES = ("i18n.js", "vault.js", "partners.js", "app.js")
 COMPONENT_HEIGHT = 940
 
 
