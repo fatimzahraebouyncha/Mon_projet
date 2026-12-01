@@ -7,7 +7,7 @@ Streamlit, afin de pouvoir le déployer sur Streamlit Community Cloud.
   Version statique :   python -m http.server 4173   (ouvrir index.html)
 
 Les fichiers de l'application restent la source de vérité : ce module se contente
-de lire index.html, styles.css, pages.css, screens.css et app.js, puis d'« inliner »
+de lire index.html, les feuilles de style et les scripts, puis d'« inliner »
 les ressources pour les injecter dans l'iframe du composant.
 """
 
@@ -23,7 +23,8 @@ BASE_DIR = pathlib.Path(__file__).resolve().parent
 
 APP_TITLE = "Sika — Votre activité, en toute clarté"
 APP_ICON = "🧾"
-CSS_FILES = ("styles.css", "pages.css", "screens.css")
+CSS_FILES = ("styles.css", "pages.css", "screens.css", "auth.css")
+JS_FILES = ("i18n.js", "app.js")
 COMPONENT_HEIGHT = 940
 
 
@@ -45,13 +46,14 @@ def build_app_html() -> str:
         if count != 1:
             raise RuntimeError(f"Feuille de style introuvable dans index.html : {css_name}")
 
-    html, count = re.subn(
-        r'<script[^>]*src="app\.js[^"]*"[^>]*></script>',
-        lambda _match: f"<script>\n{read_text('app.js')}\n</script>",
-        html,
-    )
-    if count != 1:
-        raise RuntimeError("Script app.js introuvable dans index.html")
+    for js_name in JS_FILES:
+        html, count = re.subn(
+            rf'<script[^>]*src="{re.escape(js_name)}[^"]*"[^>]*></script>',
+            lambda _match, name=js_name: f"<script>\n{read_text(name)}\n</script>",
+            html,
+        )
+        if count != 1:
+            raise RuntimeError(f"Script introuvable dans index.html : {js_name}")
 
     return html
 
@@ -71,7 +73,12 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
-    components.html(build_app_html(), height=COMPONENT_HEIGHT, scrolling=True)
+    html = build_app_html()
+    # st.iframe remplace components.html dans les versions récentes de Streamlit.
+    if hasattr(st, "iframe"):
+        st.iframe(html, height=COMPONENT_HEIGHT)
+    else:  # compatibilité avec les anciennes versions
+        components.html(html, height=COMPONENT_HEIGHT, scrolling=True)
 
 
 main()

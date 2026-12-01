@@ -4,10 +4,15 @@
    ========================================================= */
 'use strict';
 
-const STORAGE_KEY = 'sika.app.v1';
-const AI_STORAGE_KEY = 'sika.ai.v1';
-const APP_VERSION = '1.1.0';
-const CURRENCY = 'FCFA';
+const STORAGE_KEY = 'sika.app.v1'; // ancien stockage mono-utilisateur (migration)
+const ACCOUNTS_KEY = 'sika.accounts.v1';
+const SESSION_KEY = 'sika.session.v1';
+const LANGUAGE_KEY = 'sika.lang.v1';
+const AI_STORAGE_KEY = 'sika.ai.v1'; // ancienne clé globale (migration)
+const DEMO_USER_ID = 'demo';
+const APP_VERSION = '1.2.2';
+let CURRENCY = 'FCFA';
+const CURRENCIES = ['FCFA', 'MAD', 'EUR', 'USD', 'GHS', 'NGN'];
 const VIEWS = ['overview', 'assistant', 'transactions', 'documents', 'scanner', 'report', 'financing', 'settings'];
 const DEFAULT_AI_MODEL = 'claude-haiku-5-5';
 const AI_MODELS_FALLBACK = [
@@ -33,6 +38,10 @@ const CATEGORY_COLORS = {
 
 let state = null;
 let currentView = 'overview';
+let activeSession = null;
+let appStarted = false;
+let globalEventsBound = false;
+let authTab = 'login';
 let tesseractScriptPromise = null;
 let activeOCRWorker = null;
 let printCleanupTimer = null;
@@ -120,8 +129,19 @@ function monthEnd(offset = 0, base = new Date()) {
   return new Date(base.getFullYear(), base.getMonth() + offset + 1, 0, 12, 0, 0);
 }
 
-const numberFormatter = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 });
-const decimalFormatter = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 });
+let numberFormatter = makeNumberFormatter();
+let decimalFormatter = makeDecimalFormatter();
+
+function makeNumberFormatter() {
+  return new Intl.NumberFormat(SikaI18n.locale(), { maximumFractionDigits: 0 });
+}
+function makeDecimalFormatter() {
+  return new Intl.NumberFormat(SikaI18n.locale(), { maximumFractionDigits: 1 });
+}
+function refreshFormatters() {
+  numberFormatter = makeNumberFormatter();
+  decimalFormatter = makeDecimalFormatter();
+}
 
 function formatNumber(value) {
   return numberFormatter.format(Math.round(Number(value) || 0));
@@ -142,7 +162,7 @@ function formatDate(value, options = {}) {
   const date = parseISODate(value);
   if (Number.isNaN(date.getTime())) return '—';
   const yearOption = options.year === false ? null : options.year === '2-digit' ? '2-digit' : 'numeric';
-  const format = new Intl.DateTimeFormat('fr-FR', {
+  const format = new Intl.DateTimeFormat(SikaI18n.locale(), {
     day: options.day || 'numeric',
     month: options.month || 'short',
     ...(yearOption ? { year: yearOption } : {})
@@ -152,17 +172,17 @@ function formatDate(value, options = {}) {
 function formatDateShort(value) {
   const date = parseISODate(value);
   if (Number.isNaN(date.getTime())) return '—';
-  return new Intl.DateTimeFormat('fr-FR', { day: '2-digit', month: 'short' }).format(date).replace(/\./g, '');
+  return new Intl.DateTimeFormat(SikaI18n.locale(), { day: '2-digit', month: 'short' }).format(date).replace(/\./g, '');
 }
 function formatMonth(value, long = false) {
-  return new Intl.DateTimeFormat('fr-FR', { month: long ? 'long' : 'short' }).format(parseISODate(value)).replace(/\./g, '');
+  return new Intl.DateTimeFormat(SikaI18n.locale(), { month: long ? 'long' : 'short' }).format(parseISODate(value)).replace(/\./g, '');
 }
 function capitalize(value) {
   if (!value) return '';
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
 function todayLongLabel() {
-  return capitalize(new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date()));
+  return capitalize(new Intl.DateTimeFormat(SikaI18n.locale(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date()));
 }
 function formatRange(startISO, endISO) {
   const start = parseISODate(startISO);
@@ -179,9 +199,14 @@ function isInRange(dateValue, startISO, endISO) {
   return dateValue >= startISO && dateValue <= endISO;
 }
 
+function userDataKey(userId) {
+  return `sika.data.${userId}`;
+}
+
 function saveState(silent = false) {
+  if (!state || !activeSession || !activeSession.userId) return false;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    localStorage.setItem(userDataKey(activeSession.userId), JSON.stringify(state));
     return true;
   } catch (error) {
     console.error('Stockage local indisponible', error);
@@ -193,11 +218,14 @@ function saveState(silent = false) {
 }
 
 /* ---------- Données de démonstration ---------- */
-function createDefaultState() {
+function createDefaultState({ demo = false } = {}) {
   const base = {
     version: 1,
+    onboarded: demo,
+    language: SikaI18n.savedLanguage(),
+    currency: 'FCFA',
     createdAt: new Date().toISOString(),
-    profile: {
+    profile: demo ? {
       owner: 'Awa Diallo',
       business: 'Épicerie Chez Awa',
       city: 'Abidjan',
@@ -205,12 +233,20 @@ function createDefaultState() {
       phone: '+225 07 58 42 19 06',
       openingBalance: 75000,
       since: '2024-03-01'
+    } : {
+      owner: '',
+      business: '',
+      city: '',
+      country: '',
+      phone: '',
+      openingBalance: 0,
+      since: todayISO()
     },
     transactions: [],
     documents: [],
     checklist: {
-      identity: true,
-      registry: true,
+      identity: false,
+      registry: false,
       mobileMoney: false,
       premises: false
     },
@@ -227,10 +263,13 @@ function createDefaultState() {
     ai: { enabled: false, model: DEFAULT_AI_MODEL }
   };
 
-  base.transactions = buildSeedTransactions();
-  base.documents = buildSeedDocuments(base.transactions, base.profile);
-  base.debts = buildSeedDebts();
-  base.receivables = buildSeedReceivables();
+  if (demo) {
+    base.checklist = { identity: true, registry: true, mobileMoney: false, premises: false };
+    base.transactions = buildSeedTransactions();
+    base.documents = buildSeedDocuments(base.transactions, base.profile);
+    base.debts = buildSeedDebts();
+    base.receivables = buildSeedReceivables();
+  }
   return base;
 }
 
@@ -539,7 +578,7 @@ function buildSeedDocuments(transactions, profile) {
 }
 
 /* ---------- Générateur de faux reçu illustratif ---------- */
-function makeReceiptSvg({ shop, kind, docNumber, date, party, items, total, method, footer }) {
+function makeReceiptSvg({ shop, kind, docNumber, date, party, items, total, method, footer, location = 'Abidjan' }) {
   const width = 620;
   const itemRows = items.slice(0, 5);
   const rowStart = 330;
@@ -568,7 +607,7 @@ function makeReceiptSvg({ shop, kind, docNumber, date, party, items, total, meth
     <rect x="42" y="42" width="42" height="42" rx="12" fill="#0d3b2e"/>
     <text x="63" y="69" text-anchor="middle" font-family="Arial, sans-serif" font-size="17" font-weight="700" fill="#eab45f">${escapeXml(initials)}</text>
     <text x="98" y="58" font-family="Courier New, monospace" font-size="17" font-weight="700" fill="#0d3b2e">${escapeXml(shop)}</text>
-    <text x="98" y="79" font-family="Courier New, monospace" font-size="11" fill="#7a8b82">Commerce de proximité · Abidjan</text>
+    <text x="98" y="79" font-family="Courier New, monospace" font-size="11" fill="#7a8b82">Commerce de proximité · ${escapeXml(location)}</text>
     <text x="560" y="58" text-anchor="end" font-family="Courier New, monospace" font-size="11" font-weight="700" letter-spacing="2" fill="#a96f16">${escapeXml(kind)}</text>
     <text x="560" y="78" text-anchor="end" font-family="Courier New, monospace" font-size="10" fill="#7a8b82">${escapeXml(docNumber)}</text>
     <line x1="42" y1="112" x2="578" y2="112" stroke="#0d3b2e" stroke-width="1.2"/>
@@ -584,7 +623,7 @@ function makeReceiptSvg({ shop, kind, docNumber, date, party, items, total, meth
     ${rows}
     <line x1="42" y1="${totalY - 4}" x2="578" y2="${totalY - 4}" stroke="#0d3b2e" stroke-width="1.2"/>
     <text x="60" y="${totalY + 27}" font-family="Courier New, monospace" font-size="17" font-weight="700" fill="#0d3b2e">TOTAL</text>
-    <text x="560" y="${totalY + 28}" text-anchor="end" font-family="Courier New, monospace" font-size="26" font-weight="700" fill="#0d3b2e">${escapeXml(formatNumber(total))} FCFA</text>
+    <text x="560" y="${totalY + 28}" text-anchor="end" font-family="Courier New, monospace" font-size="26" font-weight="700" fill="#0d3b2e">${escapeXml(formatNumber(total))} ${escapeXml(CURRENCY)}</text>
     <text x="60" y="${totalY + 58}" font-family="Courier New, monospace" font-size="11" fill="#7a8b82">RÈGLEMENT</text>
     <text x="560" y="${totalY + 58}" text-anchor="end" font-family="Courier New, monospace" font-size="12" fill="#283d34">${escapeXml(method)}</text>
     <line x1="42" y1="${totalY + 84}" x2="578" y2="${totalY + 84}" stroke="#e9e2d4" stroke-width="1" stroke-dasharray="3 5"/>
@@ -596,9 +635,9 @@ function makeReceiptSvg({ shop, kind, docNumber, date, party, items, total, meth
 }
 
 /* ---------- Chargement de l'application ---------- */
-function loadState() {
+function loadStateForUser(userId) {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(userDataKey(userId));
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || !Array.isArray(parsed.transactions) || !parsed.profile) return null;
@@ -608,10 +647,14 @@ function loadState() {
     parsed.chartPeriod = parsed.chartPeriod || '6m';
     parsed.reportPeriod = parsed.reportPeriod || 'month';
     parsed.loan = parsed.loan || { amount: 1000000, months: 18 };
-    parsed.debts = Array.isArray(parsed.debts) ? parsed.debts : buildSeedDebts();
-    parsed.receivables = Array.isArray(parsed.receivables) ? parsed.receivables : buildSeedReceivables();
+    const hasActivity = parsed.transactions.length > 0;
+    parsed.debts = Array.isArray(parsed.debts) ? parsed.debts : (hasActivity ? buildSeedDebts() : []);
+    parsed.receivables = Array.isArray(parsed.receivables) ? parsed.receivables : (hasActivity ? buildSeedReceivables() : []);
     parsed.ai = parsed.ai || { enabled: false, model: DEFAULT_AI_MODEL };
     parsed.ai.model = parsed.ai.model || DEFAULT_AI_MODEL;
+    parsed.onboarded = parsed.onboarded !== false;
+    parsed.language = SikaI18n.LANGUAGES[parsed.language] ? parsed.language : SikaI18n.savedLanguage();
+    parsed.currency = CURRENCIES.includes(parsed.currency) ? parsed.currency : 'FCFA';
     return parsed;
   } catch (error) {
     console.warn('Données locales illisibles', error);
@@ -619,10 +662,568 @@ function loadState() {
   }
 }
 
-state = loadState();
-if (!state) {
-  state = createDefaultState();
+function readLegacyState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.transactions) || !parsed.profile) return null;
+    return parsed;
+  } catch (error) {
+    return null;
+  }
+}
+
+function adoptLegacyState(userId) {
+  const legacy = readLegacyState();
+  if (!legacy) return false;
+  try {
+    localStorage.setItem(userDataKey(userId), JSON.stringify(legacy));
+    localStorage.removeItem(STORAGE_KEY);
+    const legacyKey = localStorage.getItem(AI_STORAGE_KEY);
+    if (legacyKey) {
+      localStorage.setItem(`sika.ai.${userId}`, legacyKey);
+      localStorage.removeItem(AI_STORAGE_KEY);
+    }
+    return true;
+  } catch (error) {
+    console.warn('Migration des données locales impossible', error);
+    return false;
+  }
+}
+
+/* ---------- Comptes locaux, session et isolation ---------- */
+function readAccounts() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(ACCOUNTS_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed.filter(account => account && account.id && account.identifier) : [];
+  } catch (error) {
+    return [];
+  }
+}
+
+function writeAccounts(accounts) {
+  try {
+    localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(accounts));
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+function readSession() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
+    if (!parsed || !parsed.userId) return null;
+    return parsed;
+  } catch (error) {
+    return null;
+  }
+}
+
+function writeSession(session) {
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ ...session, at: new Date().toISOString() }));
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+function clearSession() {
+  try { localStorage.removeItem(SESSION_KEY); } catch (error) { /* stockage indisponible */ }
+}
+
+function normalizeIdentifier(raw) {
+  const value = String(raw || '').trim().toLowerCase();
+  if (!value) return '';
+  if (value.includes('@')) return value;
+  const digits = value.replace(/[^\d+]/g, '');
+  return digits.replace(/(?!^)\+/g, '');
+}
+
+function isValidIdentifier(normalized) {
+  if (!normalized) return false;
+  if (normalized.includes('@')) return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalized);
+  return /^\+?\d{8,15}$/.test(normalized);
+}
+
+function identifierType(normalized) {
+  return normalized.includes('@') ? 'email' : 'phone';
+}
+
+function bytesToHex(bytes) {
+  return Array.from(bytes).map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function hexToBytes(hex) {
+  const clean = String(hex || '').replace(/[^0-9a-f]/gi, '');
+  const bytes = new Uint8Array(Math.floor(clean.length / 2));
+  for (let index = 0; index < bytes.length; index += 1) {
+    bytes[index] = parseInt(clean.slice(index * 2, index * 2 + 2), 16);
+  }
+  return bytes;
+}
+
+function randomHex(byteLength = 16) {
+  const bytes = new Uint8Array(byteLength);
+  if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
+  else for (let index = 0; index < byteLength; index += 1) bytes[index] = Math.floor(Math.random() * 256);
+  return bytesToHex(bytes);
+}
+
+function fallbackHash(password, salt) {
+  // Repli utilisé uniquement si Web Crypto est indisponible (prototype local).
+  let h1 = 0x811c9dc5 >>> 0;
+  let h2 = 0x9e3779b9 >>> 0;
+  const input = `${salt}:${password}:sika`;
+  for (let round = 0; round < 20000; round += 1) {
+    for (let index = 0; index < input.length; index += 1) {
+      const code = input.charCodeAt(index) + round;
+      h1 ^= code;
+      h1 = Math.imul(h1, 16777619) >>> 0;
+      h2 = (h2 + code) >>> 0;
+      h2 = Math.imul(h2 ^ (h2 >>> 13), 0x5bd1e995) >>> 0;
+    }
+  }
+  return `fnv_${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+async function hashPassword(password, salt, iterations = 120000, method = 'pbkdf2') {
+  if (method === 'fnv' || !window.crypto || !crypto.subtle) return fallbackHash(password, salt);
+  const encoder = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: hexToBytes(salt), iterations, hash: 'SHA-256' },
+    keyMaterial,
+    256
+  );
+  return bytesToHex(new Uint8Array(bits));
+}
+
+function setAuthError(element, message) {
+  if (!element) return;
+  element.textContent = message ? SikaI18n.tr(message) : '';
+  element.hidden = !message;
+}
+
+function clearAuthErrors() {
+  ['#authLoginError', '#authSignupError', '#onboardingError'].forEach(selector => {
+    const element = $(selector);
+    if (element) {
+      element.hidden = true;
+      element.textContent = '';
+    }
+  });
+}
+
+function setButtonBusy(button, busy) {
+  if (!button) return;
+  button.disabled = Boolean(busy);
+  button.classList.toggle('is-busy', Boolean(busy));
+}
+
+async function createAccount(identifier, password) {
+  const normalized = normalizeIdentifier(identifier);
+  if (!isValidIdentifier(normalized)) throw new Error('Indiquez un e-mail ou un numéro de téléphone valide.');
+  if (String(password || '').length < 6) throw new Error('Mot de passe trop court (6 caractères minimum).');
+  const accounts = readAccounts();
+  if (accounts.some(account => account.identifier === normalized)) throw new Error('Identifiant déjà utilisé.');
+  const salt = randomHex(16);
+  const method = window.crypto && crypto.subtle ? 'pbkdf2' : 'fnv';
+  const iterations = 120000;
+  const hash = await hashPassword(password, salt, iterations, method);
+  const account = {
+    id: uid('user'),
+    identifier: normalized,
+    type: identifierType(normalized),
+    salt,
+    hash,
+    iterations,
+    method,
+    createdAt: new Date().toISOString(),
+    lastLoginAt: new Date().toISOString()
+  };
+  const firstAccount = accounts.length === 0;
+  accounts.push(account);
+  if (!writeAccounts(accounts)) throw new Error('Impossible de créer le compte.');
+  const adopted = firstAccount ? adoptLegacyState(account.id) : false;
+  let nextState = loadStateForUser(account.id);
+  if (!nextState) nextState = createDefaultState();
+  nextState.language = SikaI18n.getLanguage();
+  if (!nextState.currency) nextState.currency = 'FCFA';
+  state = nextState;
+  activeSession = { userId: account.id, mode: 'account', identifier: account.identifier };
+  writeSession(activeSession);
   saveState(true);
+  return { adopted, needsOnboarding: !state.onboarded };
+}
+
+async function loginWithPassword(identifier, password) {
+  const normalized = normalizeIdentifier(identifier);
+  if (!isValidIdentifier(normalized)) throw new Error('Identifiant ou mot de passe incorrect.');
+  const accounts = readAccounts();
+  const account = accounts.find(entry => entry.identifier === normalized);
+  if (!account) throw new Error('Identifiant ou mot de passe incorrect.');
+  const hash = await hashPassword(password, account.salt, account.iterations || 120000, account.method || 'pbkdf2');
+  if (hash !== account.hash) throw new Error('Identifiant ou mot de passe incorrect.');
+  account.lastLoginAt = new Date().toISOString();
+  writeAccounts(accounts);
+  let nextState = loadStateForUser(account.id);
+  if (!nextState) nextState = createDefaultState();
+  state = nextState;
+  activeSession = { userId: account.id, mode: 'account', identifier: account.identifier };
+  writeSession(activeSession);
+  state.language = SikaI18n.LANGUAGES[state.language] ? state.language : SikaI18n.getLanguage();
+  saveState(true);
+  return { needsOnboarding: !state.onboarded };
+}
+
+function startDemoSession() {
+  let demoState = loadStateForUser(DEMO_USER_ID);
+  if (!demoState) demoState = createDefaultState({ demo: true });
+  demoState.onboarded = true;
+  demoState.language = SikaI18n.getLanguage();
+  if (!CURRENCIES.includes(demoState.currency)) demoState.currency = 'FCFA';
+  state = demoState;
+  activeSession = { userId: DEMO_USER_ID, mode: 'demo', identifier: 'demo' };
+  writeSession(activeSession);
+  saveState(true);
+}
+
+function restoreSession() {
+  const session = readSession();
+  if (!session || !session.userId) return false;
+  if (session.mode === 'demo') {
+    activeSession = { userId: DEMO_USER_ID, mode: 'demo', identifier: 'demo' };
+    state = loadStateForUser(DEMO_USER_ID) || createDefaultState({ demo: true });
+    state.onboarded = true;
+    return true;
+  }
+  const account = readAccounts().find(entry => entry.id === session.userId);
+  if (!account) {
+    clearSession();
+    return false;
+  }
+  activeSession = { userId: account.id, mode: 'account', identifier: account.identifier };
+  state = loadStateForUser(account.id) || createDefaultState();
+  return true;
+}
+
+function applyStatePreferences() {
+  if (!state) return;
+  CURRENCY = CURRENCIES.includes(state.currency) ? state.currency : 'FCFA';
+  state.currency = CURRENCY;
+  const language = SikaI18n.LANGUAGES[state.language] ? state.language : SikaI18n.getLanguage();
+  state.language = language;
+  try { localStorage.setItem(LANGUAGE_KEY, language); } catch (error) { /* stockage indisponible */ }
+  if (SikaI18n.getLanguage() !== language) SikaI18n.setLanguage(language);
+  refreshFormatters();
+}
+
+function updateCurrencyLabels() {
+  $$('[data-currency-label]').forEach(element => { element.textContent = CURRENCY; });
+  $$('[data-currency-select]').forEach(select => {
+    if (select.value !== CURRENCY) select.value = CURRENCY;
+  });
+}
+
+function updateAuthLanguageSelects() {
+  $$('[data-language-select]').forEach(select => {
+    if (!select.options.length) select.innerHTML = SikaI18n.languageOptionsHTML(SikaI18n.getLanguage());
+    select.value = SikaI18n.getLanguage();
+  });
+}
+
+function switchAuthTab(tab) {
+  authTab = tab === 'signup' ? 'signup' : 'login';
+  $$('.auth-tab').forEach(button => {
+    const active = button.dataset.authTab === authTab;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  const loginForm = $('#authLoginForm');
+  const signupForm = $('#authSignupForm');
+  if (loginForm) loginForm.hidden = authTab !== 'login';
+  if (signupForm) signupForm.hidden = authTab !== 'signup';
+  const title = $('#authTitle');
+  const subtitle = $('#authSubtitle');
+  if (title) title.textContent = SikaI18n.tr(authTab === 'login' ? 'Se connecter' : 'Créer un compte');
+  if (subtitle) subtitle.textContent = SikaI18n.tr(authTab === 'login'
+    ? 'Accédez à vos chiffres, vos documents et votre dossier.'
+    : 'Quelques secondes suffisent pour commencer.');
+  clearAuthErrors();
+}
+
+function handleLanguageChange(language) {
+  if (!SikaI18n.LANGUAGES[language]) return;
+  SikaI18n.setLanguage(language);
+  refreshFormatters();
+  if (state) {
+    state.language = language;
+    if (activeSession) saveState(true);
+  }
+  updateAuthLanguageSelects();
+  updateCurrencyLabels();
+  if (state && appStarted) {
+    renderCurrentPage();
+    updateChrome();
+  }
+  SikaI18n.refresh();
+}
+
+function handleCurrencyChange(currency) {
+  if (!CURRENCIES.includes(currency)) return;
+  CURRENCY = currency;
+  if (state) {
+    state.currency = currency;
+    if (activeSession) saveState(true);
+  }
+  updateCurrencyLabels();
+  if (state && appStarted) {
+    renderCurrentPage();
+    updateChrome();
+  }
+}
+
+function showOnboarding() {
+  if (!state) return;
+  const auth = $('#authScreen');
+  const shell = $('#appShell');
+  const screen = $('#onboardingScreen');
+  if (auth) auth.hidden = true;
+  if (shell) shell.hidden = true;
+  if (screen) screen.hidden = false;
+  document.documentElement.classList.remove('has-session');
+  try { history.replaceState(null, '', '#overview'); } catch (error) { /* iframe sans origine */ }
+  const form = $('#onboardingForm');
+  if (form) {
+    const setValue = (name, value) => {
+      const field = form.querySelector(`[name="${name}"]`);
+      if (field) field.value = value;
+    };
+    setValue('business', state.profile.business || '');
+    setValue('owner', state.profile.owner || '');
+    setValue('phone', state.profile.phone || '');
+    setValue('city', state.profile.city || '');
+    setValue('country', state.profile.country || '');
+    setValue('currency', CURRENCY);
+    setValue('openingBalance', Number(state.profile.openingBalance) || 0);
+    setValue('language', state.language || SikaI18n.getLanguage());
+  }
+  updateCurrencyLabels();
+  updateAuthLanguageSelects();
+  $$('[data-language-select]').forEach(select => { select.value = state.language || SikaI18n.getLanguage(); });
+  SikaI18n.refresh();
+  setTimeout(() => $('#onboardingForm [name="business"]')?.focus(), 80);
+}
+
+function enterApp() {
+  if (!state) return;
+  applyStatePreferences();
+  appStarted = true;
+  const auth = $('#authScreen');
+  const onboarding = $('#onboardingScreen');
+  const shell = $('#appShell');
+  if (auth) auth.hidden = true;
+  if (onboarding) onboarding.hidden = true;
+  if (shell) shell.hidden = false;
+  document.documentElement.classList.remove('has-session');
+  const demoBanner = $('#demoBanner');
+  if (demoBanner) demoBanner.hidden = !activeSession || activeSession.mode !== 'demo';
+  bindGlobalEvents();
+  updateCurrencyLabels();
+  const initial = location.hash.replace('#', '');
+  switchView(VIEWS.includes(initial) ? initial : 'overview');
+  SikaI18n.refresh();
+}
+
+function clearSessionData() {
+  agentState.analysis = '';
+  agentState.analysisAt = null;
+  agentState.report = '';
+  agentState.reportAt = null;
+  agentState.busy = '';
+  agentState.chat = [];
+  agentState.models = null;
+  txFilters.search = '';
+  txFilters.type = 'all';
+  txFilters.period = 'all';
+  txFilters.visible = 12;
+  docFilters.type = 'all';
+  const printArea = $('#printArea');
+  if (printArea) printArea.innerHTML = '';
+  $$('dialog.modal').forEach(dialog => {
+    try { dialog.close(); } catch (error) { /* déjà fermé */ }
+  });
+  if (state) resetScanner();
+}
+
+function showAuthScreen() {
+  state = null;
+  activeSession = null;
+  appStarted = false;
+  const shell = $('#appShell');
+  const onboarding = $('#onboardingScreen');
+  const auth = $('#authScreen');
+  if (shell) shell.hidden = true;
+  if (onboarding) onboarding.hidden = true;
+  if (auth) auth.hidden = false;
+  document.documentElement.classList.remove('has-session');
+  document.title = `Sika — ${SikaI18n.tr('Votre activité, en toute clarté')}`;
+  try { history.replaceState(null, '', '#overview'); } catch (error) { /* iframe sans origine */ }
+  switchAuthTab('login');
+  updateAuthLanguageSelects();
+  SikaI18n.refresh();
+}
+
+function logoutUser() {
+  clearSession();
+  clearSessionData();
+  showAuthScreen();
+}
+
+function exitDemo() {
+  logoutUser();
+  switchAuthTab('signup');
+}
+
+async function handleLoginSubmit(event) {
+  event.preventDefault();
+  const identifier = $('#loginIdentifier')?.value || '';
+  const password = $('#loginPassword')?.value || '';
+  const errorElement = $('#authLoginError');
+  const button = event.target.querySelector('button[type="submit"]');
+  clearAuthErrors();
+  if (!isValidIdentifier(normalizeIdentifier(identifier))) {
+    setAuthError(errorElement, 'Indiquez un e-mail ou un numéro de téléphone valide.');
+    return;
+  }
+  if (!password) {
+    setAuthError(errorElement, 'Identifiant ou mot de passe incorrect.');
+    return;
+  }
+  setButtonBusy(button, true);
+  try {
+    const result = await loginWithPassword(identifier, password);
+    showToast('Connexion réussie', 'Bon retour sur Sika.');
+    if (result.needsOnboarding) showOnboarding();
+    else enterApp();
+  } catch (error) {
+    setAuthError(errorElement, error.message);
+  } finally {
+    setButtonBusy(button, false);
+  }
+}
+
+async function handleSignupSubmit(event) {
+  event.preventDefault();
+  const identifier = $('#signupIdentifier')?.value || '';
+  const password = $('#signupPassword')?.value || '';
+  const confirm = $('#signupConfirm')?.value || '';
+  const errorElement = $('#authSignupError');
+  const button = event.target.querySelector('button[type="submit"]');
+  clearAuthErrors();
+  if (!isValidIdentifier(normalizeIdentifier(identifier))) {
+    setAuthError(errorElement, 'Indiquez un e-mail ou un numéro de téléphone valide.');
+    return;
+  }
+  if (String(password).length < 6) {
+    setAuthError(errorElement, 'Mot de passe trop court (6 caractères minimum).');
+    return;
+  }
+  if (password !== confirm) {
+    setAuthError(errorElement, 'Les mots de passe ne correspondent pas.');
+    return;
+  }
+  setButtonBusy(button, true);
+  try {
+    const result = await createAccount(identifier, password);
+    showToast('Compte créé', 'Votre espace commerçant est prêt.');
+    if (result.adopted) {
+      showToast('Données importées', 'Vos anciennes données locales ont été rattachées à ce compte.', 'info');
+    }
+    if (result.needsOnboarding) showOnboarding();
+    else enterApp();
+  } catch (error) {
+    setAuthError(errorElement, error.message);
+  } finally {
+    setButtonBusy(button, false);
+  }
+}
+
+function handleDemoClick() {
+  startDemoSession();
+  enterApp();
+  showToast('Mode démo activé', 'Explorez Sika avec les données d’Awa Diallo.');
+}
+
+function handleOnboardingSubmit(event) {
+  event.preventDefault();
+  if (!state) return;
+  const form = event.target;
+  const data = new FormData(form);
+  const business = String(data.get('business') || '').trim();
+  const city = String(data.get('city') || '').trim();
+  const country = String(data.get('country') || '').trim();
+  const errorElement = $('#onboardingError');
+  clearAuthErrors();
+  if (!business || !city || !country) {
+    setAuthError(errorElement, 'Renseignez le nom de la boutique, la ville et le pays.');
+    return;
+  }
+  state.profile.business = business;
+  state.profile.owner = String(data.get('owner') || '').trim();
+  state.profile.phone = String(data.get('phone') || '').trim();
+  state.profile.city = city;
+  state.profile.country = country;
+  state.profile.openingBalance = Math.max(0, Number(data.get('openingBalance')) || 0);
+  state.profile.since = state.profile.since || todayISO();
+  const selectedCurrency = String(data.get('currency') || '');
+  state.currency = CURRENCIES.includes(selectedCurrency) ? selectedCurrency : CURRENCY;
+  const selectedLanguage = String(data.get('language') || '');
+  state.language = SikaI18n.LANGUAGES[selectedLanguage] ? selectedLanguage : SikaI18n.getLanguage();
+  state.onboarded = true;
+  CURRENCY = state.currency;
+  saveState();
+  enterApp();
+  showToast('Bienvenue sur Sika', 'Votre espace commerçant est prêt.');
+}
+
+function bindAuthEvents() {
+  $$('.auth-tab').forEach(button => {
+    button.addEventListener('click', () => switchAuthTab(button.dataset.authTab));
+  });
+  $('#authLoginForm')?.addEventListener('submit', handleLoginSubmit);
+  $('#authSignupForm')?.addEventListener('submit', handleSignupSubmit);
+  $('#demoButton')?.addEventListener('click', handleDemoClick);
+  $('#onboardingForm')?.addEventListener('submit', handleOnboardingSubmit);
+  document.addEventListener('change', event => {
+    const languageSelect = event.target.closest('[data-language-select]');
+    if (languageSelect) {
+      handleLanguageChange(languageSelect.value);
+      return;
+    }
+    const currencySelect = event.target.closest('[data-currency-select]');
+    if (currencySelect) handleCurrencyChange(currencySelect.value);
+  });
+}
+
+function bootstrap() {
+  const restored = restoreSession();
+  if (restored && state) {
+    try { localStorage.setItem(LANGUAGE_KEY, state.language || SikaI18n.savedLanguage()); } catch (error) { /* stockage indisponible */ }
+  }
+  SikaI18n.init();
+  bindAuthEvents();
+  updateAuthLanguageSelects();
+  if (restored && state) {
+    applyStatePreferences();
+    if (state.onboarded) enterApp();
+    else showOnboarding();
+  } else {
+    showAuthScreen();
+  }
 }
 
 /* ---------- Calculs financiers ---------- */
@@ -707,7 +1308,7 @@ function getMonthlySeries(count = 6) {
     series.push({
       key: startISO.slice(0, 7),
       label: capitalize(formatMonth(startISO)),
-      fullLabel: `${capitalize(new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric' }).format(start))}`,
+      fullLabel: `${capitalize(new Intl.DateTimeFormat(SikaI18n.locale(), { month: 'long', year: 'numeric' }).format(start))}`,
       start: startISO,
       end: endISO,
       income,
@@ -1034,6 +1635,7 @@ function navigateTo(view) {
 }
 
 function switchView(view) {
+  if (!state) return;
   if (!VIEWS.includes(view)) view = 'overview';
   currentView = view;
   $$('.page').forEach(page => page.classList.toggle('is-active', page.dataset.page === view));
@@ -1042,9 +1644,11 @@ function switchView(view) {
   closeSidebar();
   closeNotifications();
   window.scrollTo({ top: 0, behavior: 'auto' });
+  SikaI18n.refresh();
 }
 
 function renderCurrentPage() {
+  if (!state) return;
   const renderers = {
     overview: renderOverview,
     assistant: renderAssistant,
@@ -1056,6 +1660,7 @@ function renderCurrentPage() {
     settings: renderSettings
   };
   if (renderers[currentView]) renderers[currentView]();
+  SikaI18n.refresh();
 }
 
 function updateChrome() {
@@ -1082,7 +1687,7 @@ function updateChrome() {
     item.classList.toggle('is-active', item.dataset.view === currentView);
   });
 
-  document.title = `${PAGE_TITLES[currentView] || 'Sika'} — Sika`;
+  document.title = `${SikaI18n.tr(PAGE_TITLES[currentView] || 'Sika')} — Sika`;
   const notificationDot = $('.notification-dot');
   if (notificationDot) notificationDot.style.display = state.preferences.notifications ? '' : 'none';
   renderNotificationList();
@@ -1238,9 +1843,16 @@ function renderOverview() {
   const page = $('.page[data-page="overview"]');
   if (!page) return;
   const now = new Date();
-  const firstName = state.profile.owner.split(/\s+/)[0] || 'vous';
+  const firstName = (state.profile.owner || '').trim().split(/\s+/)[0];
   const hour = now.getHours();
-  const greeting = hour < 12 ? 'Bonjour' : hour < 19 ? 'Bon après-midi' : 'Bonsoir';
+  const greetingBase = hour < 12 ? 'Bonjour' : hour < 19 ? 'Bon après-midi' : 'Bonsoir';
+  const greeting = firstName
+    ? SikaI18n.trf(`${greetingBase}, {name}`, { name: firstName })
+    : SikaI18n.tr(greetingBase);
+  const subtitle = SikaI18n.trf(
+    'Voici l’essentiel de {business}. Vos chiffres sont à jour et prêts à raconter votre activité.',
+    { business: state.profile.business }
+  );
   const period = getPeriodData('month');
   const { current, previous } = period;
   const totalIncome = sumTransactions(state.transactions.filter(tx => tx.type === 'income'));
@@ -1260,9 +1872,9 @@ function renderOverview() {
   page.innerHTML = `
     <div class="page-head">
       <div class="page-head-main">
-        <p class="eyebrow">Vue d’ensemble · ${escapeHTML(new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }).format(now))}</p>
-        <h1 class="page-title" id="overviewTitle">${greeting}, ${escapeHTML(firstName)}<em>.</em></h1>
-        <p class="page-subtitle">Voici l’essentiel de ${escapeHTML(state.profile.business)}. Vos chiffres sont à jour et prêts à raconter votre activité.</p>
+        <p class="eyebrow"><span>Vue d’ensemble</span> · ${escapeHTML(capitalize(new Intl.DateTimeFormat(SikaI18n.locale(), { weekday: 'long', day: 'numeric', month: 'long' }).format(now)))}</p>
+        <h1 class="page-title" id="overviewTitle">${escapeHTML(greeting)}<em>.</em></h1>
+        <p class="page-subtitle">${escapeHTML(subtitle)}</p>
       </div>
       <div class="page-actions">
         <button type="button" class="btn btn-secondary" data-action="add-transaction">${icon('plus', 'icon-sm')} Ajouter une opération</button>
@@ -1674,7 +2286,7 @@ function exportTransactionsCSV(list = getFilteredTransactions()) {
     return;
   }
   const rows = [
-    ['Date', 'Type', 'Catégorie', 'Libellé', 'Client / fournisseur', 'Montant FCFA', 'Moyen de paiement', 'Source'],
+    ['Date', 'Type', 'Catégorie', 'Libellé', 'Client / fournisseur', `Montant ${CURRENCY}`, 'Moyen de paiement', 'Source'],
     ...list.map(tx => [
       tx.date,
       tx.type === 'income' ? 'Encaissement' : 'Dépense',
@@ -1902,6 +2514,9 @@ function getSampleDocuments() {
 }
 
 function sampleImage(sample) {
+  const location = state?.profile
+    ? [state.profile.city, state.profile.country].filter(Boolean).join(', ')
+    : 'Abidjan';
   return makeReceiptSvg({
     shop: sample.shop,
     kind: sample.kind,
@@ -1911,7 +2526,8 @@ function sampleImage(sample) {
     items: sample.lineItems,
     total: sample.amount,
     method: sample.method,
-    footer: sample.footer
+    footer: sample.footer,
+    location: location || 'Abidjan'
   });
 }
 
@@ -2489,7 +3105,7 @@ async function runOCR(imageData, token, fileName) {
   }
 }
 
-const AI_RECEIPT_SYSTEM = 'Tu es un extracteur de données de reçus, factures et tickets pour un petit commerce de proximité en Afrique de l’Ouest (zone FCFA). Tu réponds uniquement par un objet JSON valide, sans texte autour et sans balises Markdown.';
+const AI_RECEIPT_SYSTEM = 'Tu es un extracteur de données de reçus, factures et tickets pour un petit commerce de proximité. Tu réponds uniquement par un objet JSON valide, sans texte autour et sans balises Markdown.';
 
 function aiReceiptPrompt() {
   return `Analyse la photo de ce reçu, ticket ou facture.
@@ -2497,7 +3113,7 @@ Réponds avec un objet JSON de cette forme exacte :
 {"type":"expense","label":"libellé court de l’opération","amount":42500,"date":"${todayISO()}","party":"nom du commerçant ou fournisseur","category":"Achats","method":"Espèces","confidence":92,"lineItems":[{"description":"sac de riz 25 kg","amount":42500}],"note":""}
 Règles :
 - "type" vaut "income" pour une vente ou un encaissement, sinon "expense".
-- "amount" est un nombre entier en FCFA, sans séparateurs.
+- "amount" est un nombre entier en ${CURRENCY}, sans séparateurs.
 - "date" au format AAAA-MM-JJ ; si elle est absente ou illisible, utilises ${todayISO()}.
 - "category" : une seule valeur parmi ${EXPENSE_CATEGORIES.join(', ')} pour une dépense, ou parmi ${INCOME_CATEGORIES.join(', ')} pour une vente.
 - "method" parmi : Espèces, Mobile Money, Virement, Chèque, Autre.
@@ -3237,7 +3853,7 @@ function renderFinancing() {
               <div class="sim-field">
                 <div class="sim-field-head"><span>Montant du prêt</span><strong id="simAmountValue">${formatAmount(state.loan.amount)}</strong></div>
                 <input class="range-input" type="range" id="simAmount" min="250000" max="4000000" step="50000" value="${state.loan.amount}" style="--range-progress:${amountPercent}%" aria-label="Montant du prêt">
-                <div class="range-scale"><span>250 000</span><span>4 000 000 FCFA</span></div>
+                <div class="range-scale"><span>250 000</span><span>4 000 000 ${escapeHTML(CURRENCY)}</span></div>
               </div>
               <div class="sim-field">
                 <div class="sim-field-head"><span>Durée de remboursement</span><strong id="simMonthsValue">${state.loan.months} mois</strong></div>
@@ -3408,14 +4024,17 @@ function launchPrint(html) {
    ========================================================= */
 
 /* ---------- Clé API et modèle ---------- */
+function aiStorageKey() {
+  return activeSession && activeSession.userId ? `sika.ai.${activeSession.userId}` : AI_STORAGE_KEY;
+}
 function getAIKey() {
-  try { return localStorage.getItem(AI_STORAGE_KEY) || ''; } catch (error) { return ''; }
+  try { return localStorage.getItem(aiStorageKey()) || ''; } catch (error) { return ''; }
 }
 function setAIKey(value) {
   try {
     const clean = String(value || '').trim();
-    if (clean) localStorage.setItem(AI_STORAGE_KEY, clean);
-    else localStorage.removeItem(AI_STORAGE_KEY);
+    if (clean) localStorage.setItem(aiStorageKey(), clean);
+    else localStorage.removeItem(aiStorageKey());
     return true;
   } catch (error) {
     console.warn('Clé IA non enregistrable', error);
@@ -3430,7 +4049,10 @@ function aiModelLabel() {
   return found ? found.label : model;
 }
 function clockLabel(date) {
-  try { return `à ${new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' }).format(date)}`; } catch (error) { return ''; }
+  try {
+    const time = new Intl.DateTimeFormat(SikaI18n.locale(), { hour: '2-digit', minute: '2-digit' }).format(date);
+    return SikaI18n.trf('à {time}', { time });
+  } catch (error) { return ''; }
 }
 
 /* ---------- Dettes et créances ---------- */
@@ -4183,9 +4805,9 @@ function renderAssistant() {
   page.innerHTML = `
     <div class="page-head">
       <div class="page-head-main">
-        <p class="eyebrow">Assistant Sika</p>
-        <h1 class="page-title" id="assistantTitle">Votre copilote <em>financier.</em></h1>
-        <p class="page-subtitle">Dettes et créances, alertes, prévision de trésorerie et rapport prêt à présenter — avec ou sans IA connectée.</p>
+        <p class="eyebrow">${SikaI18n.tr('Assistant Sika')}</p>
+        <h1 class="page-title" id="assistantTitle">${SikaI18n.tr('Votre copilote financier')}<em>.</em></h1>
+        <p class="page-subtitle">${SikaI18n.tr('Dettes et créances, alertes, prévision de trésorerie et rapport prêt à présenter — avec ou sans IA connectée.')}</p>
       </div>
       <div class="page-actions">
         <button type="button" class="btn btn-secondary" data-action="run-agent-analysis" ${agentState.busy ? 'disabled' : ''}>${icon('sparkles', 'icon-sm')} ${agentState.busy === 'analysis' ? 'Analyse en cours…' : 'Analyser avec l’IA'}</button>
@@ -4359,10 +4981,16 @@ async function loadAIModelsFromSettings() {
 
 /* ---------- Actions de l’assistant ---------- */
 function agentSystemPrompt() {
+  const languageName = {
+    fr: 'français',
+    en: 'anglais',
+    ar: 'arabe standard moderne',
+    ary: 'darija marocaine (arabe dialectal marocain, écrit en caractères arabes)'
+  }[SikaI18n.getLanguage()] || 'français';
   return [
-    'Tu es Sika, l’assistant financier personnel d’un petit commerce de proximité en Afrique de l’Ouest (zone FCFA).',
+    'Tu es Sika, l’assistant financier personnel d’un petit commerce de proximité.',
     'Tu t’adresses à une commerçante qui n’est pas comptable : langage simple, phrases courtes, ton bienveillant et concret.',
-    'Tu réponds toujours en français et tu utilises le FCFA.',
+    `Tu réponds toujours en ${languageName} et tu utilises la devise ${CURRENCY}.`,
     'Tu cites uniquement les chiffres présents dans les données fournies : tu n’inventes jamais de montants.',
     'Tu es prudent : tu privilégies la trésorerie, la régularité et la réduction des risques.',
     'Quand une information manque pour conclure, tu le dis et tu indiques précisément quoi compléter.',
@@ -4383,7 +5011,7 @@ function buildFinanceContext() {
   const dueLine = item => `${item.party} ${fmt(item.amount)} (échéance ${formatDate(item.dueDate)}${item.overdue ? ', EN RETARD' : ''})`;
   return [
     `Commerce : ${state.profile.business}, géré par ${state.profile.owner} à ${state.profile.city} (${state.profile.country}).`,
-    `Date du jour : ${todayLongLabel()}. Devise : FCFA.`,
+    `Date du jour : ${todayLongLabel()}. Devise : ${CURRENCY}.`,
     '',
     `MOIS EN COURS (${period.label}) : ventes ${fmt(period.current.income)}, dépenses ${fmt(period.current.expense)}, résultat ${fmt(period.current.net)}.`,
     `MOIS PRÉCÉDENT : ventes ${fmt(period.previous.income)}, dépenses ${fmt(period.previous.expense)}, résultat ${fmt(period.previous.net)}.`,
@@ -4616,7 +5244,7 @@ function renderSettings() {
                 <span>Trésorerie de départ <small>(solde à l’ouverture)</small></span>
                 <span class="input-suffix">
                   <input type="number" name="openingBalance" value="${Number(profile.openingBalance) || 0}" min="0" step="1000">
-                  <span>FCFA</span>
+                  <span data-currency-label>${CURRENCY}</span>
                 </span>
               </label>
             </div>
@@ -4624,6 +5252,28 @@ function renderSettings() {
               <button type="submit" class="btn btn-primary">${icon('check', 'icon-sm')} Enregistrer le profil</button>
             </div>
           </form>
+        </section>
+
+        <section class="card settings-card">
+          <div class="settings-card-head">
+            <span class="settings-head-icon">${icon('globe')}</span>
+            <div><h2>Devise et montants</h2><p>Choisissez la langue et la devise de votre espace.</p></div>
+          </div>
+          <div class="settings-form">
+            <div class="form-grid">
+              <label class="field">
+                <span>Langue de l’application</span>
+                <select data-language-select>${SikaI18n.languageOptionsHTML(state.language)}</select>
+              </label>
+              <label class="field">
+                <span>Devise</span>
+                <select data-currency-select>
+                  ${CURRENCIES.map(code => `<option value="${code}" ${code === CURRENCY ? 'selected' : ''}>${code}</option>`).join('')}
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="settings-note">${icon('globe')} Le changement de langue est immédiat. La devise s’applique à tous les montants et aux nouveaux exports.</div>
         </section>
 
         <section class="card settings-card">
@@ -4636,7 +5286,7 @@ function renderSettings() {
             ${preferenceRowHTML('autoCategorize', 'Tri automatique des reçus', 'Classer automatiquement les documents par catégorie.', state.preferences.autoCategorize)}
             ${preferenceRowHTML('aiInsights', 'Analyses et conseils', 'Afficher l’œil de Sika et les recommandations personnalisées.', state.preferences.aiInsights)}
           </div>
-          <div class="settings-note">${icon('sparkles')} L’extraction et l’analyse fonctionnent directement dans votre navigateur, sans compte à créer.</div>
+          <div class="settings-note">${icon('sparkles')} L’extraction et l’analyse fonctionnent directement dans votre navigateur.</div>
         </section>
 
         <section class="card settings-card">
@@ -4672,13 +5322,34 @@ function renderSettings() {
       <div class="settings-column">
         <section class="card settings-card">
           <div class="settings-card-head">
+            <span class="settings-head-icon">${icon('user')}</span>
+            <div><h2>Compte</h2><p>Votre session et vos données locales.</p></div>
+          </div>
+          <div class="account-panel">
+            <span class="account-avatar">${escapeHTML(getInitials(profile.owner || activeSession?.identifier || 'Sika', 'SI'))}</span>
+            <div class="account-copy">
+              <strong>${activeSession?.mode === 'demo' ? '<span>Mode démo</span>' : escapeHTML(activeSession?.identifier || 'Compte local')}</strong>
+              <small>${activeSession?.mode === 'demo' ? '<span>Données fictives — aucun compte réel</span>' : `<span>Connecté en tant que</span> ${escapeHTML(profile.owner || profile.business || 'commerçant')}`}</small>
+            </div>
+            <span class="account-badge">${activeSession?.mode === 'demo' ? 'Démo' : 'Local'}</span>
+          </div>
+          <div class="account-actions">
+            ${activeSession?.mode === 'demo'
+              ? `<button type="button" class="btn btn-secondary btn-sm" data-action="exit-demo">${icon('log-out', 'icon-sm')} Quitter la démo</button>`
+              : `<button type="button" class="btn btn-secondary btn-sm" data-action="logout">${icon('log-out', 'icon-sm')} Se déconnecter</button>`}
+          </div>
+          <div class="settings-note">${icon('shield')} Vos transactions, documents et synthèses sont isolés par compte. Aucune donnée de démonstration n’est visible par un nouveau compte.</div>
+        </section>
+
+        <section class="card settings-card">
+          <div class="settings-card-head">
             <span class="settings-head-icon">${icon('download')}</span>
             <div><h2>Mes données</h2><p>Exportez ou réinitialisez les informations stockées sur cet appareil.</p></div>
           </div>
           <div class="data-actions">
             <button type="button" class="data-action" data-action="download-json">
               <span class="data-action-icon">${icon('download')}</span>
-              <span class="data-action-copy"><strong>Exporter toutes mes données</strong><small>${state.transactions.length} opérations · ${state.documents.length} documents (JSON)</small></span>
+              <span class="data-action-copy"><strong>Exporter toutes mes données</strong><small>${state.transactions.length} opération${state.transactions.length > 1 ? 's' : ''} · ${state.documents.length} document${state.documents.length > 1 ? 's' : ''} (JSON)</small></span>
               ${icon('chevron-right')}
             </button>
             <button type="button" class="data-action" data-action="export-csv-all">
@@ -4688,7 +5359,7 @@ function renderSettings() {
             </button>
             <button type="button" class="data-action danger" data-action="reset-data">
               <span class="data-action-icon">${icon('refresh')}</span>
-              <span class="data-action-copy"><strong>Réinitialiser l’application</strong><small>Restaurer les données de démonstration</small></span>
+              <span class="data-action-copy"><strong>${activeSession?.mode === 'demo' ? 'Réinitialiser la démo' : 'Effacer mes opérations'}</strong><small>${activeSession?.mode === 'demo' ? 'Restaurer les données de démonstration' : 'Conserver mon profil, effacer les opérations'}</small></span>
               ${icon('chevron-right')}
             </button>
           </div>
@@ -4736,10 +5407,34 @@ function exportStateJSON() {
 }
 
 function resetAppData() {
-  const confirmed = window.confirm('Réinitialiser Sika ?\n\nToutes vos opérations et vos documents locaux seront remplacés par les données de démonstration.');
-  if (!confirmed) return;
-  try { localStorage.removeItem(STORAGE_KEY); } catch (error) { /* stockage indisponible : on continue avec l'état en mémoire */ }
-  state = createDefaultState();
+  const isDemo = activeSession?.mode === 'demo';
+  const message = isDemo
+    ? 'Réinitialiser la démo ?\n\nLes données de démonstration seront restaurées.'
+    : 'Effacer toutes vos opérations ?\n\nVotre profil, votre devise et vos préférences seront conservés. Les transactions, documents, dettes et créances seront supprimés.';
+  if (!window.confirm(message)) return;
+  if (isDemo) {
+    state = createDefaultState({ demo: true });
+  } else {
+    const keep = {
+      profile: state.profile,
+      currency: state.currency,
+      language: state.language,
+      preferences: state.preferences,
+      ai: state.ai
+    };
+    state = createDefaultState();
+    state.profile = keep.profile;
+    state.currency = keep.currency;
+    state.language = keep.language;
+    state.preferences = keep.preferences;
+    state.ai = keep.ai;
+    state.onboarded = true;
+  }
+  agentState.analysis = '';
+  agentState.analysisAt = null;
+  agentState.report = '';
+  agentState.reportAt = null;
+  agentState.chat = [];
   saveState(true);
   resetScanner();
   txFilters.search = '';
@@ -4751,7 +5446,7 @@ function resetAppData() {
     try { history.replaceState(null, '', '#overview'); } catch (error) { /* iframe sans origine : ignoré */ }
   }
   switchView('overview');
-  showToast('Application réinitialisée', 'Les données de démonstration ont été restaurées.');
+  showToast(isDemo ? 'Démo réinitialisée' : 'Opérations effacées', isDemo ? 'Les données de démonstration ont été restaurées.' : 'Votre profil est conservé, vos opérations ont été supprimées.');
 }
 
 /* ---------- Notifications et tiroir ---------- */
@@ -4948,8 +5643,8 @@ function showToast(title, message = '', type = 'success') {
   const iconName = type === 'error' ? 'alert' : type === 'info' ? 'sparkles' : 'check-circle';
   toast.innerHTML = `
     <span class="toast-icon">${icon(iconName)}</span>
-    <span class="toast-copy"><strong>${escapeHTML(title)}</strong>${message ? `<p>${escapeHTML(message)}</p>` : ''}</span>
-    <button type="button" class="toast-close" aria-label="Fermer">${icon('x')}</button>`;
+    <span class="toast-copy"><strong>${escapeHTML(SikaI18n.tr(title))}</strong>${message ? `<p>${escapeHTML(SikaI18n.tr(message))}</p>` : ''}</span>
+    <button type="button" class="toast-close" aria-label="${escapeHTML(SikaI18n.tr('Fermer'))}">${icon('x')}</button>`;
   const remove = () => {
     if (!toast.isConnected) return;
     toast.classList.add('is-leaving');
@@ -5083,6 +5778,12 @@ function handleGlobalClick(event) {
       case 'reset-data':
         resetAppData();
         break;
+      case 'logout':
+        logoutUser();
+        break;
+      case 'exit-demo':
+        exitDemo();
+        break;
       case 'view':
         navigateTo(actionTarget.dataset.view || 'overview');
         break;
@@ -5215,6 +5916,8 @@ function handleGlobalKeydown(event) {
 
 /* ---------- Initialisation ---------- */
 function bindGlobalEvents() {
+  if (globalEventsBound) return;
+  globalEventsBound = true;
   document.addEventListener('click', handleGlobalClick);
   document.addEventListener('change', handleGlobalChange);
   document.addEventListener('submit', handleGlobalSubmit);
@@ -5252,11 +5955,5 @@ function bindGlobalEvents() {
   });
 }
 
-function initApp() {
-  bindGlobalEvents();
-  const initial = location.hash.replace('#', '');
-  const view = VIEWS.includes(initial) ? initial : 'overview';
-  switchView(view);
-}
-
-initApp();
+/* ---------- Démarrage ---------- */
+bootstrap();
