@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Sika transforme vos reçus et vos ventes en une comptabilité claire et un dossier de financement prêt à présenter.">
+  <meta name="description" content="TrackMoney transforme vos reçus et vos ventes en une comptabilité claire et un dossier de financement prêt à présenter.">
   <meta name="theme-color" content="#0d3b2e">
-  <title>Sika — Votre activité, en toute clarté</title>
+  <title>TrackMoney — Votre activité, en toute clarté</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap" rel="stylesheet">
@@ -78,11 +78,11 @@
 
   <div class="auth-shell" id="authScreen">
     <section class="auth-visual">
-      <a class="auth-brand" href="#overview" aria-label="Sika">
+      <a class="auth-brand" href="#overview" aria-label="TrackMoney">
         <span class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 32 32"><path d="M8 23v-6M15 23V10M22 23V5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></svg>
         </span>
-        <span class="auth-brand-name">sika<span>.</span></span>
+        <span class="auth-brand-name">trackmoney<span>.</span></span>
       </a>
       <div class="auth-visual-copy">
         <p class="auth-kicker">Une identité financière pour les petits commerces.</p>
@@ -96,7 +96,7 @@
       </div>
       <div class="auth-visual-foot">
         <span class="auth-privacy"><svg class="icon icon-xs" aria-hidden="true"><use href="#i-lock"/></svg> Vos données restent sur cet appareil.</span>
-        <span class="auth-version">Prototype Sika</span>
+        <span class="auth-version">Prototype TrackMoney</span>
       </div>
     </section>
 
@@ -165,11 +165,11 @@
   <div class="onboarding-shell" id="onboardingScreen" hidden>
     <div class="onboarding-card">
       <div class="onboarding-top">
-        <a class="auth-brand onboarding-brand" href="#overview" aria-label="Sika">
+        <a class="auth-brand onboarding-brand" href="#overview" aria-label="TrackMoney">
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 32 32"><path d="M8 23v-6M15 23V10M22 23V5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></svg>
           </span>
-          <span class="auth-brand-name">sika<span>.</span></span>
+          <span class="auth-brand-name">trackmoney<span>.</span></span>
         </a>
         <label class="auth-language">
           <span class="visually-hidden">Langue</span>
@@ -178,7 +178,7 @@
         </label>
       </div>
       <div class="onboarding-copy">
-        <p class="eyebrow">Bienvenue sur Sika</p>
+        <p class="eyebrow">Bienvenue sur TrackMoney</p>
         <h1>Présentez-nous votre commerce.</h1>
         <p>Ces informations personnalisent vos rapports, votre dossier de financement et la devise de vos montants.</p>
       </div>
@@ -239,18 +239,18 @@
 
     <aside class="sidebar" id="sidebar" aria-label="Navigation principale">
       <div class="sidebar-top">
-        <a class="brand" href="#overview" data-view="overview" aria-label="Sika, accueil">
+        <a class="brand" href="#overview" data-view="overview" aria-label="TrackMoney, accueil">
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 32 32"><path d="M8 23v-6M15 23V10M22 23V5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></svg>
           </span>
-          <span class="brand-name">sika<span class="brand-dot">.</span></span>
+          <span class="brand-name">trackmoney<span class="brand-dot">.</span></span>
         </a>
 
         <button class="business-switcher" data-view="settings" aria-label="Modifier le profil de l'entreprise">
-          <span class="business-avatar" id="sidebarBusinessAvatar">EA</span>
+          <span class="business-avatar" id="sidebarBusinessAvatar">TM</span>
           <span class="business-switcher-copy">
-            <strong id="sidebarBusinessName">Épicerie Chez Awa</strong>
-            <small id="sidebarBusinessCity">Abidjan, Côte d’Ivoire</small>
+            <strong id="sidebarBusinessName" data-no-translate>Mon commerce</strong>
+            <small id="sidebarBusinessCity" data-no-translate></small>
           </span>
           <svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-down"/></svg>
         </button>
@@ -276,6 +276,10 @@
           <svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>
           <span>Documents</span>
         </button>
+        <button class="nav-item" data-view="partners">
+          <svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>
+          <span>Clients & fournisseurs</span>
+        </button>
 
         <p class="nav-label nav-label-spaced">Outils</p>
         <button class="nav-item" data-view="scanner">
@@ -298,13 +302,13 @@
           <span class="sidebar-tip-icon"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"/></svg></span>
           <div>
             <strong>Un doute sur vos chiffres ?</strong>
-            <p>Scannez vos reçus au fil de la journée. Sika fait le tri.</p>
+            <p>Scannez vos reçus au fil de la journée. TrackMoney fait le tri.</p>
           </div>
         </div>
         <button class="user-mini" data-view="settings" aria-label="Ouvrir les paramètres">
-          <span class="avatar avatar-small" id="sidebarUserAvatar">AD</span>
+          <span class="avatar avatar-small" id="sidebarUserAvatar">TM</span>
           <span class="user-mini-copy">
-            <strong id="sidebarUserName">Awa Diallo</strong>
+            <strong id="sidebarUserName" data-no-translate>Commerçant</strong>
             <small>Gérante</small>
           </span>
           <svg class="icon icon-sm" aria-hidden="true"><use href="#i-settings"/></svg>
@@ -318,11 +322,11 @@
           <button class="icon-button mobile-menu-button" data-action="toggle-sidebar" aria-label="Ouvrir le menu">
             <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg>
           </button>
-          <a class="mobile-brand" href="#overview" data-view="overview" aria-label="Sika, accueil">
+          <a class="mobile-brand" href="#overview" data-view="overview" aria-label="TrackMoney, accueil">
             <span class="brand-mark" aria-hidden="true">
               <svg viewBox="0 0 32 32"><path d="M8 23v-6M15 23V10M22 23V5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></svg>
             </span>
-            <span>sika<span class="brand-dot">.</span></span>
+            <span>trackmoney<span class="brand-dot">.</span></span>
           </a>
           <div class="topbar-status">
             <span class="status-dot" aria-hidden="true"></span>
@@ -341,9 +345,9 @@
             <span class="notification-dot" aria-hidden="true"></span>
           </button>
           <button class="topbar-profile" data-view="settings" aria-label="Ouvrir le profil">
-            <span class="avatar" id="topbarUserAvatar">AD</span>
+            <span class="avatar" id="topbarUserAvatar">TM</span>
             <span class="topbar-profile-copy">
-              <strong id="topbarUserName">Awa Diallo</strong>
+              <strong id="topbarUserName" data-no-translate>Commerçant</strong>
               <small>Compte commerçant</small>
             </span>
             <svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-down"/></svg>
@@ -375,6 +379,7 @@
         <section class="page" data-page="assistant" aria-labelledby="assistantTitle"></section>
         <section class="page" data-page="transactions" aria-labelledby="transactionsTitle"></section>
         <section class="page" data-page="documents" aria-labelledby="documentsTitle"></section>
+        <section class="page" data-page="partners" aria-labelledby="partnersTitle"></section>
         <section class="page" data-page="scanner" aria-labelledby="scannerTitle"></section>
         <section class="page" data-page="report" aria-labelledby="reportTitle"></section>
         <section class="page" data-page="financing" aria-labelledby="financingTitle"></section>
@@ -464,6 +469,7 @@
                 <option>Mobile Money</option>
                 <option>Virement</option>
                 <option>Chèque</option>
+                <option>Carte bancaire</option>
                 <option>Autre</option>
               </select>
             </label>
@@ -526,7 +532,7 @@
             <label class="field">
               <span>Montant <em>*</em></span>
               <span class="input-suffix">
-                <input type="number" name="debt-amount" id="debtAmount" placeholder="0" min="1" step="1" required inputmode="numeric">
+                <input type="number" name="debt-amount" id="debtAmount" placeholder="0" min="0.01" step="any" required inputmode="decimal">
                 <span data-currency-label>FCFA</span>
               </span>
             </label>
@@ -536,7 +542,8 @@
             </label>
             <label class="field field-span-2">
               <span>Personne ou entreprise <em>*</em></span>
-              <input type="text" name="debt-party" id="debtParty" placeholder="Ex. Grossiste Adjamé, Restaurant Le Baobab…" required maxlength="80" autocomplete="off">
+              <input type="text" name="debt-party" id="debtParty" placeholder="Ex. Grossiste Adjamé, Restaurant Le Baobab…" required maxlength="80" autocomplete="off" list="partyOptions">
+              <datalist id="partyOptions"></datalist>
             </label>
             <label class="field field-span-2">
               <span>Objet <small>(facultatif)</small></span>
@@ -591,10 +598,136 @@
     </div>
   </dialog>
 
+  <dialog class="modal modal-wide" id="partnerDialog" aria-labelledby="partnerDialogTitle">
+    <div class="modal-shell">
+      <div class="modal-head">
+        <div>
+          <p class="modal-eyebrow" id="partnerDialogEyebrow">Fiche</p>
+          <h2 id="partnerDialogTitle" data-no-translate></h2>
+        </div>
+        <button type="button" class="icon-button" data-close-dialog="partnerDialog" aria-label="Fermer">
+          <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+        </button>
+      </div>
+      <div id="partnerDialogBody"></div>
+    </div>
+  </dialog>
+
+  <dialog class="modal" id="contactDialog" aria-labelledby="contactDialogTitle">
+    <div class="modal-shell">
+      <div class="modal-head">
+        <div>
+          <p class="modal-eyebrow" id="contactDialogEyebrow">Nouvelle fiche</p>
+          <h2 id="contactDialogTitle">Ajouter un client</h2>
+        </div>
+        <button type="button" class="icon-button" data-close-dialog="contactDialog" aria-label="Fermer">
+          <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+        </button>
+      </div>
+      <form id="contactForm" novalidate>
+        <input type="hidden" id="contactId" name="contact-id">
+        <div class="modal-body">
+          <div class="type-toggle" role="group" aria-label="Type de fiche">
+            <label class="type-option">
+              <input type="radio" name="contact-kind" value="client" id="contactKindClient" checked>
+              <span class="type-option-inner">
+                <span class="type-icon income"><svg class="icon" aria-hidden="true"><use href="#i-arrow-down-left"/></svg></span>
+                <span><strong>Client</strong><small>Il vous achète</small></span>
+              </span>
+            </label>
+            <label class="type-option">
+              <input type="radio" name="contact-kind" value="supplier" id="contactKindSupplier">
+              <span class="type-option-inner">
+                <span class="type-icon expense"><svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"/></svg></span>
+                <span><strong>Fournisseur</strong><small>Vous lui achetez</small></span>
+              </span>
+            </label>
+          </div>
+          <div class="form-grid">
+            <label class="field field-span-2">
+              <span>Nom <em>*</em></span>
+              <input type="text" name="contact-name" id="contactName" placeholder="Ex. Épicerie du coin, Grossiste Atlas…" required maxlength="80" autocomplete="off">
+            </label>
+            <label class="field">
+              <span>Téléphone <small>(facultatif)</small></span>
+              <input type="tel" name="contact-phone" id="contactPhone" maxlength="30" autocomplete="off">
+            </label>
+            <label class="field">
+              <span>E-mail <small>(facultatif)</small></span>
+              <input type="email" name="contact-email" id="contactEmail" maxlength="80" autocomplete="off">
+            </label>
+            <label class="field field-span-2">
+              <span>Note <small>(facultatif)</small></span>
+              <textarea name="contact-note" id="contactNote" rows="2" maxlength="240"></textarea>
+            </label>
+          </div>
+          <p class="form-error" id="contactFormError" role="alert" hidden></p>
+        </div>
+        <div class="modal-foot">
+          <span class="modal-foot-spacer"></span>
+          <button type="button" class="btn btn-secondary" data-close-dialog="contactDialog">Annuler</button>
+          <button type="submit" class="btn btn-primary" id="contactSubmitButton">Enregistrer</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <dialog class="modal" id="paymentDialog" aria-labelledby="paymentDialogTitle">
+    <div class="modal-shell">
+      <div class="modal-head">
+        <div>
+          <p class="modal-eyebrow">Paiement</p>
+          <h2 id="paymentDialogTitle">Enregistrer un paiement</h2>
+        </div>
+        <button type="button" class="icon-button" data-close-dialog="paymentDialog" aria-label="Fermer">
+          <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+        </button>
+      </div>
+      <form id="paymentForm" novalidate>
+        <div class="modal-body">
+          <div class="form-grid">
+            <label class="field field-span-2">
+              <span>Échéance <em>*</em></span>
+              <select name="payment-due" id="paymentDue" data-no-translate></select>
+            </label>
+            <label class="field">
+              <span>Montant <em>*</em></span>
+              <span class="input-suffix">
+                <input type="number" name="payment-amount" id="paymentAmount" placeholder="0" min="0.01" step="any" required inputmode="decimal">
+                <span data-currency-label>FCFA</span>
+              </span>
+            </label>
+            <label class="field">
+              <span>Date <em>*</em></span>
+              <input type="date" name="payment-date" id="paymentDate" required>
+            </label>
+            <label class="field field-span-2">
+              <span>Moyen de paiement</span>
+              <select name="payment-method" id="paymentMethod"></select>
+            </label>
+            <label class="field field-span-2">
+              <span>Note <small>(facultatif)</small></span>
+              <input type="text" name="payment-note" id="paymentNote" maxlength="120" autocomplete="off">
+            </label>
+          </div>
+          <p class="payment-hint" id="paymentHint"></p>
+          <p class="form-error" id="paymentFormError" role="alert" hidden></p>
+        </div>
+        <div class="modal-foot">
+          <span class="modal-foot-spacer"></span>
+          <button type="button" class="btn btn-secondary" data-close-dialog="paymentDialog">Annuler</button>
+          <button type="submit" class="btn btn-primary" id="paymentSubmitButton">Enregistrer le paiement</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
   <div class="toast-stack" id="toastStack" aria-live="polite" aria-atomic="false"></div>
   <div class="print-area" id="printArea" aria-hidden="true"></div>
 
-  <script src="i18n.js?v=1.2.2"></script>
-  <script src="app.js?v=1.2.2"></script>
+  <script src="i18n.js?v=2.0.0"></script>
+  <script src="vault.js?v=2.0.0"></script>
+  <script src="partners.js?v=2.0.0"></script>
+  <script src="app.js?v=2.0.0"></script>
 </body>
 </html>
