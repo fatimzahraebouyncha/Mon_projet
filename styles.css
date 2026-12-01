@@ -874,7 +874,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .chart-grid-line { stroke: rgba(20, 45, 36, .075); stroke-width: 1; stroke-dasharray: 2 4; }
 .chart-axis-text { fill: var(--muted-light); font-family: var(--font-body); font-size: 9.5px; }
 .chart-axis-text.month { fill: var(--muted); font-size: 10px; }
-.chart-bar-income { fill: url(#incomeGradient); }
+.chart-bar-income { fill: #2c8767; }
 .chart-bar-expense { fill: #edc07a; }
 .chart-bar {
   transform-box: fill-box;
@@ -1187,3 +1187,15 @@ button.tx-line { width: 100%; border: 0; background: transparent; text-align: le
 .insight-list-icon .icon { width: 10px; height: 10px; stroke-width: 2.3; }
 .insight-list-icon.warn { background: rgba(191, 96, 75, .1); color: var(--terra); }
 .insight-link { position: relative; z-index: 1; margin-top: auto; padding-top: 18px; align-self: flex-start; }
+
+/* Sélecteur de période des indicateurs (vue d'ensemble) */
+.overview-period-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 14px; }
+.overview-period-bar .chart-tabs { flex: 0 0 auto; }
+.overview-period-bar .chart-tab { white-space: nowrap; }
+.overview-period-range { font-size: 12px; color: var(--muted, #6f8078); }
+
+/* La barre de navigation mobile n'apparaît que sur petit écran */
+.mobile-nav { display: none; }
+
+/* Les badges de tendance (« Aucune donnée », « Nouveau »…) restent sur une ligne */
+.kpi-foot .trend { white-space: nowrap; }
