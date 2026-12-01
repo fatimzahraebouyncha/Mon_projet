@@ -1,16 +1,18 @@
 /* =========================================================
-   Sika — application commerçant (prototype autonome)
+   TrackMoney — application commerçant (prototype autonome)
    Données stockées localement dans le navigateur.
    ========================================================= */
 'use strict';
 
-const STORAGE_KEY = 'sika.app.v1'; // ancien stockage mono-utilisateur (migration)
+// Ancien stockage mono-utilisateur : conservé tel quel et isolé. Il n'est plus jamais
+// rattaché automatiquement à un compte (un nouveau compte démarre toujours vide).
+const STORAGE_KEY = 'sika.app.v1';
 const ACCOUNTS_KEY = 'sika.accounts.v1';
 const SESSION_KEY = 'sika.session.v1';
 const LANGUAGE_KEY = 'sika.lang.v1';
 const AI_STORAGE_KEY = 'sika.ai.v1'; // ancienne clé globale (migration)
 const DEMO_USER_ID = 'demo';
-const APP_VERSION = '1.2.2';
+const APP_VERSION = '2.0.0';
 let CURRENCY = 'FCFA';
 const CURRENCIES = ['FCFA', 'MAD', 'EUR', 'USD', 'GHS', 'NGN'];
 // Valeur approximative d'une unité en FCFA : sert uniquement à adapter les seuils
@@ -39,7 +41,7 @@ function clampLoanAmount(amount, currency = CURRENCY) {
 function defaultLoanAmount(currency = CURRENCY) {
   return clampLoanAmount(fcfaEquivalent(1000000, currency), currency);
 }
-const VIEWS = ['overview', 'assistant', 'transactions', 'documents', 'scanner', 'report', 'financing', 'settings'];
+const VIEWS = ['overview', 'assistant', 'transactions', 'documents', 'partners', 'scanner', 'report', 'financing', 'settings'];
 const DEFAULT_AI_MODEL = 'claude-haiku-5-5';
 const AI_MODELS_FALLBACK = [
   { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
@@ -71,6 +73,13 @@ let authTab = 'login';
 let tesseractScriptPromise = null;
 let activeOCRWorker = null;
 let printCleanupTimer = null;
+
+// Coffre-fort du compte connecté : la clé reste en mémoire, jamais en clair dans le stockage durable.
+const Vault = window.TrackMoneyVault || { supported: false, isEncrypted: () => false, forget() {} };
+let vaultKey = null;
+let aiKeyMemory = '';
+let saveQueue = Promise.resolve(true);
+let pendingLoginIdentifier = '';
 
 const txFilters = { search: '', type: 'all', period: 'all', visible: 12 };
 const docFilters = { type: 'all' };
@@ -120,7 +129,7 @@ function uid(prefix) {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function getInitials(name, fallback = 'SI') {
+function getInitials(name, fallback = 'TM') {
   const words = String(name || '').trim().split(/\s+/).filter(Boolean);
   if (!words.length) return fallback;
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
@@ -130,7 +139,7 @@ function getInitials(name, fallback = 'SI') {
 function getBusinessInitials(name) {
   const ignored = new Set(['chez', 'de', 'du', 'des', 'la', 'le', 'les', 'et']);
   const words = String(name || '').trim().split(/\s+/).filter(word => word && !ignored.has(word.toLowerCase()));
-  if (!words.length) return 'SI';
+  if (!words.length) return 'TM';
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
   return `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase();
 }
@@ -157,9 +166,13 @@ function monthEnd(offset = 0, base = new Date()) {
 
 let numberFormatter = makeNumberFormatter();
 let decimalFormatter = makeDecimalFormatter();
+let moneyFormatter = makeMoneyFormatter();
 
 function makeNumberFormatter() {
   return new Intl.NumberFormat(SikaI18n.locale(), { maximumFractionDigits: 0 });
+}
+function makeMoneyFormatter() {
+  return new Intl.NumberFormat(SikaI18n.locale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 function makeDecimalFormatter() {
   return new Intl.NumberFormat(SikaI18n.locale(), { maximumFractionDigits: 1 });
@@ -167,10 +180,15 @@ function makeDecimalFormatter() {
 function refreshFormatters() {
   numberFormatter = makeNumberFormatter();
   decimalFormatter = makeDecimalFormatter();
+  moneyFormatter = makeMoneyFormatter();
 }
 
+/* Montants : entiers sans décimales, centimes affichés quand il y en a
+   (auparavant 12,50 MAD s'affichait « 13 »). */
 function formatNumber(value) {
-  return numberFormatter.format(Math.round(Number(value) || 0));
+  const number = Math.round((Number(value) || 0) * 100) / 100;
+  if (Number.isInteger(number)) return numberFormatter.format(number);
+  return moneyFormatter.format(number);
 }
 function formatAmount(value) {
   return `${formatNumber(value)} ${CURRENCY}`;
@@ -229,18 +247,52 @@ function userDataKey(userId) {
   return `sika.data.${userId}`;
 }
 
+function reportSaveError(error, silent) {
+  console.error('Stockage local indisponible', error);
+  if (!silent) {
+    showToast('Impossible de sauvegarder', 'Le stockage du navigateur est saturé. Exportez vos données puis retirez un document.', 'error');
+  }
+}
+
+/* Enregistre les données du compte connecté, et uniquement les siennes.
+   Comptes : chiffrement avec la clé du compte (écritures mises en file
+   pour que la dernière version gagne). Démo : données fictives en clair. */
+function persistState(silent = false) {
+  if (!state || !activeSession || !activeSession.userId) return Promise.resolve(false);
+  const storageKey = userDataKey(activeSession.userId);
+  let json;
+  try {
+    json = JSON.stringify(state);
+  } catch (error) {
+    reportSaveError(error, silent);
+    return Promise.resolve(false);
+  }
+  if (activeSession.mode !== 'account' || !vaultKey) {
+    try {
+      localStorage.setItem(storageKey, json);
+      return Promise.resolve(true);
+    } catch (error) {
+      reportSaveError(error, silent);
+      return Promise.resolve(false);
+    }
+  }
+  const key = vaultKey;
+  const job = saveQueue.then(async () => {
+    const blob = await Vault.encrypt(key, json);
+    localStorage.setItem(storageKey, blob);
+    return true;
+  }).catch(error => {
+    reportSaveError(error, silent);
+    return false;
+  });
+  saveQueue = job;
+  return job;
+}
+
 function saveState(silent = false) {
   if (!state || !activeSession || !activeSession.userId) return false;
-  try {
-    localStorage.setItem(userDataKey(activeSession.userId), JSON.stringify(state));
-    return true;
-  } catch (error) {
-    console.error('Stockage local indisponible', error);
-    if (!silent) {
-      showToast('Impossible de sauvegarder', 'Le stockage du navigateur est saturé. Exportez vos données puis retirez un document.', 'error');
-    }
-    return false;
-  }
+  persistState(silent);
+  return true;
 }
 
 /* ---------- Données de démonstration ---------- */
@@ -287,6 +339,7 @@ function createDefaultState({ demo = false } = {}) {
     loan: { amount: 1000000, months: 18 },
     debts: [],
     receivables: [],
+    contacts: [],
     ai: { enabled: false, model: DEFAULT_AI_MODEL }
   };
 
@@ -297,7 +350,7 @@ function createDefaultState({ demo = false } = {}) {
     base.debts = buildSeedDebts();
     base.receivables = buildSeedReceivables();
   }
-  return base;
+  return normalizePartnersState(base);
 }
 
 function buildSeedDueItem(prefix, index, data) {
@@ -662,11 +715,59 @@ function makeReceiptSvg({ shop, kind, docNumber, date, party, items, total, meth
 }
 
 /* ---------- Chargement de l'application ---------- */
-function loadStateForUser(userId) {
+function readStoredData(userId) {
   try {
-    const raw = localStorage.getItem(userDataKey(userId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
+    return localStorage.getItem(userDataKey(userId));
+  } catch (error) {
+    return null;
+  }
+}
+
+/* Lecture synchrone, réservée aux données en clair (démo). */
+function loadStateForUser(userId) {
+  const raw = readStoredData(userId);
+  if (!raw || Vault.isEncrypted(raw)) return null;
+  try {
+    return normalizeLoadedState(JSON.parse(raw), userId);
+  } catch (error) {
+    console.warn('Données locales illisibles', error);
+    return null;
+  }
+}
+
+/* Lecture des données d'un compte avec sa propre clé. Une clé qui ne
+   correspond pas (autre compte, session modifiée) ne déchiffre rien. */
+async function loadAccountState(userId, key) {
+  const raw = readStoredData(userId);
+  if (!raw) return { state: null, wasPlain: false };
+  let text = raw;
+  if (Vault.isEncrypted(raw)) {
+    if (!key) throw new Error('locked');
+    text = await Vault.decrypt(key, raw);
+  }
+  const loaded = normalizeLoadedState(JSON.parse(text), userId);
+  if (!loaded) throw new Error('unreadable');
+  return { state: loaded, wasPlain: !Vault.isEncrypted(raw) };
+}
+
+async function loadAIKeyForUser(userId, key) {
+  const storageKey = `sika.ai.${userId}`;
+  let raw = null;
+  try { raw = localStorage.getItem(storageKey); } catch (error) { return ''; }
+  if (!raw) return '';
+  if (Vault.isEncrypted(raw)) {
+    if (!key) return '';
+    try { return await Vault.decrypt(key, raw); } catch (error) { return ''; }
+  }
+  if (key) {
+    // Ancienne clé API stockée en clair : chiffrée immédiatement avec la clé du compte.
+    try { localStorage.setItem(storageKey, await Vault.encrypt(key, raw)); } catch (error) { /* stockage indisponible */ }
+  }
+  return raw;
+}
+
+function normalizeLoadedState(parsed, userId) {
+  try {
     if (!parsed || !Array.isArray(parsed.transactions) || !parsed.profile) return null;
     parsed.documents = Array.isArray(parsed.documents) ? parsed.documents : [];
     parsed.checklist = parsed.checklist || { identity: false, registry: false, mobileMoney: false, premises: false };
@@ -681,46 +782,16 @@ function loadStateForUser(userId) {
     parsed.ai = parsed.ai || { enabled: false, model: DEFAULT_AI_MODEL };
     parsed.ai.model = parsed.ai.model || DEFAULT_AI_MODEL;
     parsed.onboarded = parsed.onboarded !== false;
+    if (parsed.language === 'ary') parsed.language = 'ar'; // darija retirée : passage à l'arabe
     parsed.language = SikaI18n.LANGUAGES[parsed.language] ? parsed.language : SikaI18n.savedLanguage();
     parsed.currency = CURRENCIES.includes(parsed.currency) ? parsed.currency : 'FCFA';
-    return parsed;
+    return normalizePartnersState(parsed);
   } catch (error) {
     console.warn('Données locales illisibles', error);
     return null;
   }
 }
 
-function readLegacyState() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || !Array.isArray(parsed.transactions) || !parsed.profile) return null;
-    return parsed;
-  } catch (error) {
-    return null;
-  }
-}
-
-function adoptLegacyState(userId) {
-  const legacy = readLegacyState();
-  if (!legacy) return false;
-  try {
-    localStorage.setItem(userDataKey(userId), JSON.stringify(legacy));
-    localStorage.removeItem(STORAGE_KEY);
-    const legacyKey = localStorage.getItem(AI_STORAGE_KEY);
-    if (legacyKey) {
-      localStorage.setItem(`sika.ai.${userId}`, legacyKey);
-      localStorage.removeItem(AI_STORAGE_KEY);
-    }
-    return true;
-  } catch (error) {
-    console.warn('Migration des données locales impossible', error);
-    return false;
-  }
-}
-
-/* ---------- Comptes locaux, session et isolation ---------- */
 function readAccounts() {
   try {
     const parsed = JSON.parse(localStorage.getItem(ACCOUNTS_KEY) || '[]');
@@ -861,6 +932,7 @@ async function createAccount(identifier, password) {
   const method = window.crypto && crypto.subtle ? 'pbkdf2' : 'fnv';
   const iterations = 120000;
   const hash = await hashPassword(password, salt, iterations, method);
+  const encSalt = Vault.supported ? Vault.randomSalt() : '';
   const account = {
     id: uid('user'),
     identifier: normalized,
@@ -869,22 +941,25 @@ async function createAccount(identifier, password) {
     hash,
     iterations,
     method,
+    encSalt,
+    encIterations: Vault.supported ? Vault.ITERATIONS : 0,
     createdAt: new Date().toISOString(),
     lastLoginAt: new Date().toISOString()
   };
-  const firstAccount = accounts.length === 0;
+  const key = Vault.supported ? await Vault.deriveKey(password, encSalt, Vault.ITERATIONS) : null;
   accounts.push(account);
   if (!writeAccounts(accounts)) throw new Error('Impossible de créer le compte.');
-  const adopted = firstAccount ? adoptLegacyState(account.id) : false;
-  let nextState = loadStateForUser(account.id);
-  if (!nextState) nextState = createDefaultState();
-  nextState.language = SikaI18n.getLanguage();
-  if (!nextState.currency) nextState.currency = 'FCFA';
-  state = nextState;
+  // Un nouveau compte démarre toujours avec un espace vide : aucune donnée
+  // existante du navigateur (ancienne version, démo, autres comptes) n'y est rattachée.
+  state = createDefaultState();
+  state.language = SikaI18n.getLanguage();
   activeSession = { userId: account.id, mode: 'account', identifier: account.identifier };
+  vaultKey = key;
+  aiKeyMemory = '';
   writeSession(activeSession);
-  saveState(true);
-  return { adopted, needsOnboarding: !state.onboarded };
+  if (key) await Vault.remember(account.id, key);
+  await persistState(true);
+  return { needsOnboarding: true };
 }
 
 async function loginWithPassword(identifier, password) {
@@ -895,15 +970,32 @@ async function loginWithPassword(identifier, password) {
   if (!account) throw new Error('Identifiant ou mot de passe incorrect.');
   const hash = await hashPassword(password, account.salt, account.iterations || 120000, account.method || 'pbkdf2');
   if (hash !== account.hash) throw new Error('Identifiant ou mot de passe incorrect.');
+  if (Vault.supported && !account.encSalt) {
+    // Compte créé avant le chiffrement : sa clé est créée à cette connexion.
+    account.encSalt = Vault.randomSalt();
+    account.encIterations = Vault.ITERATIONS;
+  }
+  const key = Vault.supported && account.encSalt
+    ? await Vault.deriveKey(password, account.encSalt, account.encIterations || Vault.ITERATIONS)
+    : null;
+  let loaded;
+  try {
+    loaded = await loadAccountState(account.id, key);
+  } catch (error) {
+    console.warn('Données du compte illisibles', error);
+    throw new Error('Impossible d’ouvrir les données de ce compte sur ce navigateur.');
+  }
   account.lastLoginAt = new Date().toISOString();
   writeAccounts(accounts);
-  let nextState = loadStateForUser(account.id);
-  if (!nextState) nextState = createDefaultState();
-  state = nextState;
+  state = loaded.state || createDefaultState();
   activeSession = { userId: account.id, mode: 'account', identifier: account.identifier };
+  vaultKey = key;
+  aiKeyMemory = await loadAIKeyForUser(account.id, key);
   writeSession(activeSession);
+  if (key) await Vault.remember(account.id, key);
   state.language = SikaI18n.LANGUAGES[state.language] ? state.language : SikaI18n.getLanguage();
-  saveState(true);
+  // Ré-enregistre immédiatement : les données encore en clair sont chiffrées.
+  await persistState(true);
   return { needsOnboarding: !state.onboarded };
 }
 
@@ -915,26 +1007,45 @@ function startDemoSession() {
   if (!CURRENCIES.includes(demoState.currency)) demoState.currency = 'FCFA';
   state = demoState;
   activeSession = { userId: DEMO_USER_ID, mode: 'demo', identifier: 'demo' };
+  vaultKey = null;
+  aiKeyMemory = '';
+  Vault.forget();
   writeSession(activeSession);
   saveState(true);
 }
 
-function restoreSession() {
+/* Reprise après un rechargement de l'onglet : la session seule ne suffit pas,
+   il faut aussi la clé du même compte (gardée pour la durée de l'onglet). */
+async function restoreSession() {
   const session = readSession();
   if (!session || !session.userId) return false;
   if (session.mode === 'demo') {
     activeSession = { userId: DEMO_USER_ID, mode: 'demo', identifier: 'demo' };
     state = loadStateForUser(DEMO_USER_ID) || createDefaultState({ demo: true });
     state.onboarded = true;
+    vaultKey = null;
+    aiKeyMemory = '';
     return true;
   }
   const account = readAccounts().find(entry => entry.id === session.userId);
-  if (!account) {
+  const endSession = () => {
     clearSession();
+    Vault.forget();
+    if (account) pendingLoginIdentifier = account.identifier;
     return false;
+  };
+  if (!account || !Vault.supported || !account.encSalt) return endSession();
+  const key = await Vault.recall(account.id);
+  if (!key) return endSession();
+  try {
+    const loaded = await loadAccountState(account.id, key);
+    state = loaded.state || createDefaultState();
+  } catch (error) {
+    return endSession();
   }
   activeSession = { userId: account.id, mode: 'account', identifier: account.identifier };
-  state = loadStateForUser(account.id) || createDefaultState();
+  vaultKey = key;
+  aiKeyMemory = await loadAIKeyForUser(account.id, key);
   return true;
 }
 
@@ -1090,6 +1201,24 @@ function clearSessionData() {
     try { dialog.close(); } catch (error) { /* déjà fermé */ }
   });
   if (state) resetScanner();
+  stopActiveOCR();
+  resetPartnersUI();
+}
+
+/* Retire de l'écran tout ce qui appartenait au compte qui se déconnecte. */
+function wipeRenderedData() {
+  $$('.page').forEach(page => { page.innerHTML = ''; });
+  ['#notificationList', '#documentDialogBody', '#dossierDialogBody', '#printArea', '#toastStack'].forEach(selector => {
+    const element = $(selector);
+    if (element) element.innerHTML = '';
+  });
+  ['#transactionForm', '#debtForm', '#authLoginForm', '#authSignupForm', '#onboardingForm'].forEach(selector => $(selector)?.reset());
+  [['#sidebarBusinessName', 'Mon commerce'], ['#sidebarBusinessCity', ''], ['#sidebarUserName', 'Commerçant'],
+    ['#topbarUserName', 'Commerçant'], ['#sidebarBusinessAvatar', 'TM'], ['#sidebarUserAvatar', 'TM'],
+    ['#topbarUserAvatar', 'TM'], ['#navTransactionCount', '0']].forEach(([selector, value]) => {
+    const element = $(selector);
+    if (element) element.textContent = value;
+  });
 }
 
 function showAuthScreen() {
@@ -1103,16 +1232,26 @@ function showAuthScreen() {
   if (onboarding) onboarding.hidden = true;
   if (auth) auth.hidden = false;
   document.documentElement.classList.remove('has-session');
-  document.title = `Sika — ${SikaI18n.tr('Votre activité, en toute clarté')}`;
+  document.title = `TrackMoney — ${SikaI18n.tr('Votre activité, en toute clarté')}`;
   try { history.replaceState(null, '', '#overview'); } catch (error) { /* iframe sans origine */ }
   switchAuthTab('login');
+  if (pendingLoginIdentifier) {
+    const loginField = $('#loginIdentifier');
+    if (loginField) loginField.value = pendingLoginIdentifier;
+    pendingLoginIdentifier = '';
+  }
   updateAuthLanguageSelects();
   SikaI18n.refresh();
 }
 
 function logoutUser() {
   clearSession();
+  Vault.forget();
+  vaultKey = null;
+  aiKeyMemory = '';
+  pendingLoginIdentifier = '';
   clearSessionData();
+  wipeRenderedData();
   showAuthScreen();
 }
 
@@ -1139,7 +1278,7 @@ async function handleLoginSubmit(event) {
   setButtonBusy(button, true);
   try {
     const result = await loginWithPassword(identifier, password);
-    showToast('Connexion réussie', 'Bon retour sur Sika.');
+    showToast('Connexion réussie', 'Bon retour sur TrackMoney.');
     if (result.needsOnboarding) showOnboarding();
     else enterApp();
   } catch (error) {
@@ -1173,9 +1312,6 @@ async function handleSignupSubmit(event) {
   try {
     const result = await createAccount(identifier, password);
     showToast('Compte créé', 'Votre espace commerçant est prêt.');
-    if (result.adopted) {
-      showToast('Données importées', 'Vos anciennes données locales ont été rattachées à ce compte.', 'info');
-    }
     if (result.needsOnboarding) showOnboarding();
     else enterApp();
   } catch (error) {
@@ -1188,7 +1324,7 @@ async function handleSignupSubmit(event) {
 function handleDemoClick() {
   startDemoSession();
   enterApp();
-  showToast('Mode démo activé', 'Explorez Sika avec les données d’Awa Diallo.');
+  showToast('Mode démo activé', 'Explorez TrackMoney avec les données d’Awa Diallo.');
 }
 
 function handleOnboardingSubmit(event) {
@@ -1221,7 +1357,7 @@ function handleOnboardingSubmit(event) {
   CURRENCY = state.currency;
   saveState();
   enterApp();
-  showToast('Bienvenue sur Sika', 'Votre espace commerçant est prêt.');
+  showToast('Bienvenue sur TrackMoney', 'Votre espace commerçant est prêt.');
 }
 
 function bindAuthEvents() {
@@ -1243,8 +1379,14 @@ function bindAuthEvents() {
   });
 }
 
-function bootstrap() {
-  const restored = restoreSession();
+async function bootstrap() {
+  let restored = false;
+  try {
+    restored = await restoreSession();
+  } catch (error) {
+    console.warn('Session non restaurée', error);
+    restored = false;
+  }
   if (restored && state) {
     try { localStorage.setItem(LANGUAGE_KEY, state.language || SikaI18n.savedLanguage()); } catch (error) { /* stockage indisponible */ }
   }
@@ -1258,6 +1400,32 @@ function bootstrap() {
   } else {
     showAuthScreen();
   }
+}
+
+/* ---------- Espace vide ---------- */
+function hasAccountingData() {
+  return Boolean(state && state.transactions.length);
+}
+
+/* Les états de synthèse ne sont produits qu'à partir des données du compte connecté,
+   et seulement quand il en existe. */
+function requireAccountingData() {
+  if (hasAccountingData()) return true;
+  showToast('Aucune donnée comptable', 'Importez un document ou ajoutez une opération avant de générer vos états.', 'info');
+  return false;
+}
+
+function emptyStateHTML(title, text) {
+  return `
+    <section class="empty-state-card">
+      <span class="empty-icon">${icon('file')}</span>
+      <h2>${title}</h2>
+      <p>${text}</p>
+      <div class="empty-actions">
+        <button type="button" class="btn btn-primary" data-view="scanner">${icon('scan', 'icon-sm')} Importer une facture</button>
+        <button type="button" class="btn btn-secondary" data-action="add-transaction">${icon('plus', 'icon-sm')} Ajouter une opération</button>
+      </div>
+    </section>`;
 }
 
 /* ---------- Calculs financiers ---------- */
@@ -1482,7 +1650,7 @@ function getChecklistItems(activeMonths = null) {
   manual.push({
     key: 'history',
     label: '6 mois d’activité documentés',
-    hint: months >= 6 ? 'Ajouté et vérifié par Sika' : `${months} mois sur 6 disponibles`,
+    hint: months >= 6 ? 'Ajouté et vérifié par TrackMoney' : `${months} mois sur 6 disponibles`,
     icon: 'clock',
     auto: true,
     done: months >= 6
@@ -1654,6 +1822,7 @@ const PAGE_TITLES = {
   assistant: 'Assistant IA',
   transactions: 'Transactions',
   documents: 'Documents',
+  partners: 'Clients & fournisseurs',
   scanner: 'Scanner un document',
   report: 'Rapport financier',
   financing: 'Financement',
@@ -1701,6 +1870,7 @@ function renderCurrentPage() {
     assistant: renderAssistant,
     transactions: renderTransactions,
     documents: renderDocuments,
+    partners: renderPartners,
     scanner: renderScanner,
     report: renderReport,
     financing: renderFinancing,
@@ -1734,7 +1904,7 @@ function updateChrome() {
     item.classList.toggle('is-active', item.dataset.view === currentView);
   });
 
-  document.title = `${SikaI18n.tr(PAGE_TITLES[currentView] || 'Sika')} — Sika`;
+  document.title = `${SikaI18n.tr(PAGE_TITLES[currentView] || 'TrackMoney')} — TrackMoney`;
   const notificationDot = $('.notification-dot');
   if (notificationDot) notificationDot.style.display = state.preferences.notifications ? '' : 'none';
   renderNotificationList();
@@ -1923,6 +2093,18 @@ function renderOverview() {
   const recent = sortedTransactions().slice(0, 5);
   const chartId = 'overviewCashflowChart';
   const periodLabel = state.chartPeriod === '3m' ? '3 mois' : '6 mois';
+  const welcome = !state.transactions.length && !state.documents.length ? `
+    <section class="welcome-card">
+      <div class="welcome-copy">
+        <h2>Bienvenue dans votre espace comptable.</h2>
+        <p>Vous n’avez pas encore importé de documents.</p>
+        <p>Commencez par importer votre première facture pour alimenter votre espace comptable.</p>
+      </div>
+      <div class="welcome-actions">
+        <button type="button" class="btn btn-primary" data-view="scanner">${icon('scan', 'icon-sm')} Importer une facture</button>
+        <button type="button" class="btn btn-secondary" data-action="add-transaction">${icon('plus', 'icon-sm')} Ajouter une opération</button>
+      </div>
+    </section>` : '';
 
   page.innerHTML = `
     <div class="page-head">
@@ -1936,6 +2118,7 @@ function renderOverview() {
         <button type="button" class="btn btn-primary" data-view="scanner">${icon('scan', 'icon-sm')} Scanner un reçu</button>
       </div>
     </div>
+    ${welcome}
 
     <div class="overview-period-bar">
       <div class="chart-tabs" role="group" aria-label="Période des indicateurs">
@@ -2029,7 +2212,7 @@ function renderOverview() {
       <article class="insight-card">
         <div class="insight-top">
           <span class="insight-icon">${icon('sparkles')}</span>
-          <span class="insight-kicker">L’œil de Sika</span>
+          <span class="insight-kicker">L’œil de TrackMoney</span>
           <span class="insight-live">analyse à jour</span>
         </div>
         <h2 class="insight-title">${escapeHTML(insight.title)}</h2>
@@ -2362,7 +2545,7 @@ function exportTransactionsCSV(list = getFilteredTransactions()) {
     ])
   ];
   const csv = '\ufeff' + rows.map(row => row.map(value => `"${String(value ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
-  downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), `sika-transactions-${todayISO()}.csv`);
+  downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), `trackmoney-transactions-${todayISO()}.csv`);
   showToast('Export prêt', `${list.length} opération${list.length > 1 ? 's' : ''} exportée${list.length > 1 ? 's' : ''} au format CSV.`);
 }
 
@@ -2418,6 +2601,7 @@ function renderDocuments() {
     income: state.documents.filter(doc => doc.type === 'income').length,
     expense: state.documents.filter(doc => doc.type === 'expense').length
   };
+  const toVerify = state.documents.filter(doc => doc.status && doc.status !== 'Vérifié').length;
   page.innerHTML = `
     <div class="page-head">
       <div class="page-head-main">
@@ -2431,7 +2615,7 @@ function renderDocuments() {
     </div>
 
     <div class="documents-toolbar">
-      <div class="documents-count"><strong>${state.documents.length}</strong> document${state.documents.length > 1 ? 's' : ''} · <span class="status-pill">${icon('check')} Tous vérifiés</span></div>
+      <div class="documents-count"><strong>${state.documents.length}</strong> document${state.documents.length > 1 ? 's' : ''}${state.documents.length ? ` · ${toVerify ? `<span class="status-pill warn">${escapeHTML(SikaI18n.trf('{count} à vérifier', { count: toVerify }))}</span>` : `<span class="status-pill">${icon('check')} Tous vérifiés</span>`}` : ''}</div>
       <div class="documents-filter">
         <div class="segmented" role="group" aria-label="Filtrer les documents">
           <button type="button" class="segmented-btn ${docFilters.type === 'all' ? 'is-active' : ''}" data-action="filter-documents" data-value="all">Tous (${counts.all})</button>
@@ -2442,7 +2626,12 @@ function renderDocuments() {
     </div>
 
     <div class="document-grid">
-      ${all.length ? all.map(documentCardHTML).join('') : `
+      ${all.length ? all.map(documentCardHTML).join('') : !state.documents.length ? `
+        <div class="documents-empty">
+          <p><strong>Vous n’avez pas encore importé de documents.</strong></p>
+          <p>Commencez par importer votre première facture pour alimenter votre espace comptable.</p>
+          <button type="button" class="btn btn-primary btn-sm" data-view="scanner" style="margin-top:12px">${icon('scan', 'icon-sm')} Importer une facture</button>
+        </div>` : `
         <div class="documents-empty">
           <p>Aucun document dans cette catégorie.</p>
           <button type="button" class="btn btn-secondary btn-sm" data-view="scanner" style="margin-top:12px">${icon('scan', 'icon-sm')} Scanner un reçu</button>
@@ -2475,6 +2664,7 @@ function openDocumentDialog(docId) {
         <div class="doc-info-list">
           <div class="doc-info-row"><span>Type</span><strong>${doc.type === 'income' ? 'Encaissement' : 'Dépense'}</strong></div>
           <div class="doc-info-row"><span>Catégorie</span><strong>${escapeHTML(doc.category)}</strong></div>
+          ${doc.vat ? `<div class="doc-info-row"><span>TVA</span><strong>${formatAmount(doc.vat)}${doc.vatRate ? ` (${formatPercent(doc.vatRate)} %)` : ''}</strong></div>` : ''}
           <div class="doc-info-row"><span>N° du document</span><strong>${escapeHTML(doc.docNumber || '—')}</strong></div>
           <div class="doc-info-row"><span>Fichier</span><strong>${escapeHTML(doc.name || '—')}</strong></div>
           <div class="doc-info-row"><span>Opération liée</span><strong>${linkedTx ? formatDate(linkedTx.date) : 'Non liée'}</strong></div>
@@ -2622,7 +2812,7 @@ function renderScannerHeader() {
       <div class="page-head-main">
         <p class="eyebrow">Lecture intelligente</p>
         <h1 class="page-title" id="scannerTitle">Scanner un document<em>.</em></h1>
-        <p class="page-subtitle">Photographiez un reçu ou une facture. Sika lit les montants, la date et le fournisseur, puis range tout au bon endroit.</p>
+        <p class="page-subtitle">Photographiez un reçu ou une facture. TrackMoney lit les montants, la date et le fournisseur, puis range tout au bon endroit.</p>
       </div>
       <div class="page-actions">
         <span class="private-label">${icon('lock')} Traitement local et privé</span>
@@ -2631,7 +2821,8 @@ function renderScannerHeader() {
 }
 
 function uploadIdleHTML() {
-  const samples = getSampleDocuments();
+  // Les documents d'exemple ne s'affichent qu'en mode démo : un vrai compte ne voit que ses documents.
+  const samples = activeSession?.mode === 'demo' ? getSampleDocuments() : [];
   return `
     <article class="card upload-card">
       <div class="upload-head">
@@ -2653,7 +2844,7 @@ function uploadIdleHTML() {
         <input type="file" id="scanFileInput" accept="image/*" aria-label="Choisir une photo de reçu">
         <input type="file" id="scanCameraInput" accept="image/*" capture="environment" aria-label="Prendre une photo de reçu">
       </div>
-      <div class="upload-divider">ou essayez avec un exemple</div>
+      ${samples.length ? `<div class="upload-divider">ou essayez avec un exemple</div>
       <div class="sample-section">
         <div class="sample-title"><strong>Documents de démonstration</strong><span>extraction simulée</span></div>
         <div class="sample-grid">
@@ -2667,14 +2858,14 @@ function uploadIdleHTML() {
               </span>
             </button>`).join('')}
         </div>
-      </div>
+      </div>` : ''}
     </article>`;
 }
 
 function howItWorksHTML() {
   return `
     <article class="card how-card">
-      <h2>Ce que Sika fait pour vous</h2>
+      <h2>Ce que TrackMoney fait pour vous</h2>
       <p class="how-sub">Trois secondes de lecture, zéro ressaisie.</p>
       <div class="how-steps">
         <div class="how-step">
@@ -2683,7 +2874,7 @@ function howItWorksHTML() {
         </div>
         <div class="how-step">
           <span class="how-step-number">02</span>
-          <span class="how-step-copy"><strong>Sika extrait l’essentiel</strong><p>Montant, date, commerçant, catégorie et détail des articles.</p></span>
+          <span class="how-step-copy"><strong>TrackMoney extrait l’essentiel</strong><p>Montant, date, commerçant, catégorie et détail des articles.</p></span>
         </div>
         <div class="how-step">
           <span class="how-step-number">03</span>
@@ -2736,7 +2927,7 @@ function analysisPanelHTML() {
         <span class="analysis-pulse">${icon('sparkles')}</span>
         <div>
           <h2>Lecture en cours…</h2>
-          <p>Sika identifie les informations utiles de votre document.</p>
+          <p>TrackMoney identifie les informations utiles de votre document.</p>
         </div>
       </div>
       <div class="analysis-progress"><span style="width:${Math.max(8, Math.min(100, progress.pct))}%"></span></div>
@@ -2788,7 +2979,7 @@ function scanResultPanelHTML() {
           <span class="confidence-icon">${icon('check')}</span>
           <div>
             <strong>Extraction terminée</strong>
-            <small>Sika a identifié ${extraction.amount ? 'le montant' : 'les informations principales'} et la date du document.</small>
+            <small>TrackMoney a identifié ${extraction.amount ? 'le montant' : 'les informations principales'} et la date du document.</small>
           </div>
           <span class="confidence-value">${extraction.confidence || 0} %</span>
         </div>`}
@@ -2817,7 +3008,14 @@ function scanResultPanelHTML() {
           <label class="field">
             <span>Montant <em>*</em></span>
             <span class="input-suffix">
-              <input type="number" name="amount" value="${extraction.amount || ''}" placeholder="0" min="1" step="1" required inputmode="numeric">
+              <input type="number" name="amount" value="${extraction.amount || ''}" placeholder="0" min="0.01" step="any" required inputmode="decimal">
+              <span>${CURRENCY}</span>
+            </span>
+          </label>
+          <label class="field">
+            <span>TVA <small>(facultatif)</small></span>
+            <span class="input-suffix">
+              <input type="number" name="vat" value="${extraction.vatAmount || ''}" placeholder="0" min="0" step="any" inputmode="decimal">
               <span>${CURRENCY}</span>
             </span>
           </label>
@@ -2834,7 +3032,7 @@ function scanResultPanelHTML() {
           <label class="field">
             <span>Moyen de paiement</span>
             <select name="method">
-              ${['Espèces', 'Mobile Money', 'Virement', 'Chèque', 'Autre'].map(method => `<option ${method === extraction.method ? 'selected' : ''}>${method}</option>`).join('')}
+              ${PAYMENT_METHODS.map(method => `<option value="${escapeHTML(method)}" ${method === extraction.method ? 'selected' : ''}>${escapeHTML(SikaI18n.tr(method))}</option>`).join('')}
             </select>
           </label>
           <label class="field field-span-2">
@@ -2958,6 +3156,7 @@ function resetScanner() {
 }
 
 function useSampleScan(key) {
+  if (activeSession?.mode !== 'demo') return;
   const sample = getSampleDocuments().find(item => item.key === key);
   if (!sample) return;
   scannerState.token += 1;
@@ -3173,13 +3372,14 @@ const AI_RECEIPT_SYSTEM = 'Tu es un extracteur de données de reçus, factures e
 function aiReceiptPrompt() {
   return `Analyse la photo de ce reçu, ticket ou facture.
 Réponds avec un objet JSON de cette forme exacte :
-{"type":"expense","label":"libellé court de l’opération","amount":42500,"date":"${todayISO()}","party":"nom du commerçant ou fournisseur","category":"Achats","method":"Espèces","confidence":92,"lineItems":[{"description":"sac de riz 25 kg","amount":42500}],"note":""}
+{"type":"expense","label":"libellé court de l’opération","amount":42500,"date":"${todayISO()}","party":"nom du commerçant ou fournisseur","category":"Achats","method":"Espèces","confidence":92,"lineItems":[{"description":"sac de riz 25 kg","amount":42500}],"vatAmount":0,"vatRate":0,"note":""}
 Règles :
 - "type" vaut "income" pour une vente ou un encaissement, sinon "expense".
 - "amount" est un nombre entier en ${CURRENCY}, sans séparateurs.
 - "date" au format AAAA-MM-JJ ; si elle est absente ou illisible, utilises ${todayISO()}.
 - "category" : une seule valeur parmi ${EXPENSE_CATEGORIES.join(', ')} pour une dépense, ou parmi ${INCOME_CATEGORIES.join(', ')} pour une vente.
-- "method" parmi : Espèces, Mobile Money, Virement, Chèque, Autre.
+- "method" parmi : ${PAYMENT_METHODS.join(', ')}.
+- "vatAmount" : montant de la TVA s'il figure sur le document, sinon 0 ; "vatRate" : taux de TVA en %, sinon 0.
 - "confidence" : ta certitude globale de lecture, de 0 à 100.
 - "lineItems" : les lignes lisibles du document (0 à 8).
 - "note" : une précision utile éventuelle (vide sinon).
@@ -3242,12 +3442,12 @@ function parseAIExtraction(text, fileName) {
     const category = categories.includes(parsed.category) ? parsed.category : (type === 'income' ? 'Ventes' : 'Achats');
     let date = String(parsed.date || '');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date > todayISO() || Number.isNaN(parseISODate(date).getTime())) date = todayISO();
-    const amount = Math.max(0, Math.round(Number(parsed.amount) || 0));
+    const amount = Math.max(0, roundMoney(parsed.amount));
     const confidence = Math.max(0, Math.min(100, Math.round(Number(parsed.confidence) || 0)));
-    const methods = ['Espèces', 'Mobile Money', 'Virement', 'Chèque', 'Autre'];
+    const methods = PAYMENT_METHODS;
     const lineItems = Array.isArray(parsed.lineItems) ? parsed.lineItems.slice(0, 8).map(item => ({
       description: String(item?.description || '').slice(0, 60),
-      amount: Math.max(0, Math.round(Number(item?.amount) || 0))
+      amount: Math.max(0, roundMoney(item?.amount))
     })).filter(item => item.description || item.amount) : [];
     return {
       type,
@@ -3259,6 +3459,8 @@ function parseAIExtraction(text, fileName) {
       method: methods.includes(parsed.method) ? parsed.method : 'Espèces',
       confidence,
       lineItems,
+      vatAmount: Math.max(0, roundMoney(parsed.vatAmount)),
+      vatRate: Math.max(0, Math.min(100, Number(parsed.vatRate) || 0)),
       note: String(parsed.note || '').slice(0, 240),
       ai: true
     };
@@ -3312,12 +3514,34 @@ function parseAmountToken(token) {
     }
   }
   const value = Number.parseFloat(cleaned);
-  return Number.isFinite(value) ? Math.round(value) : 0;
+  // Les centimes sont conservés (auparavant 4 166,67 devenait 4 167).
+  return Number.isFinite(value) ? Math.round(value * 100) / 100 : 0;
 }
 
-function extractAmountTokens(text) {
+/* Montants lus dans une ligne. Le seuil minimal dépend de la devise (100 en FCFA,
+   1 en MAD ou EUR) ; un nombre isolé de 1900 à 2100 n'est écarté comme « année »
+   que s'il est écrit sans séparateur ni centimes et hors ligne de total
+   (auparavant un total de 2 000,00 MAD était ignoré). */
+function extractAmountTokens(text, totalLine = false) {
   const matches = String(text).match(/\d{1,3}(?:[ .]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?/g) || [];
-  return matches.map(parseAmountToken).filter(value => value >= 100 && value <= 50000000 && !(value >= 1900 && value <= 2100));
+  const minimum = ['FCFA', 'NGN'].includes(CURRENCY) ? 100 : 1;
+  return matches
+    .filter(token => totalLine || !(/^\d{4}$/.test(token) && Number(token) >= 1900 && Number(token) <= 2100))
+    .map(parseAmountToken)
+    .filter(value => value >= minimum && value <= 50000000);
+}
+
+/* TVA : montant (et taux s'il est indiqué) lus sur la ligne « TVA ». */
+function extractVat(lines) {
+  for (const line of lines) {
+    if (!/\bt\.?\s?v\.?\s?a\b|\bvat\b/i.test(line)) continue;
+    const rateMatch = line.match(/(\d{1,2}(?:[.,]\d{1,2})?)\s*%/);
+    const vatRate = rateMatch ? Number(rateMatch[1].replace(',', '.')) : 0;
+    const amounts = extractAmountTokens(rateMatch ? line.replace(rateMatch[0], ' ') : line, true);
+    const vatAmount = amounts.length ? Math.max(...amounts) : 0;
+    if (vatAmount || vatRate) return { vatAmount, vatRate };
+  }
+  return { vatAmount: 0, vatRate: 0 };
 }
 
 function extractReceiptDate(text) {
@@ -3401,7 +3625,7 @@ function parseReceiptText(text, fileName) {
   let total = 0;
   if (totalLines.length) {
     totalLines.forEach(line => {
-      const amounts = extractAmountTokens(line);
+      const amounts = extractAmountTokens(line, true);
       if (amounts.length) total = Math.max(total, ...amounts);
     });
   }
@@ -3415,8 +3639,10 @@ function parseReceiptText(text, fileName) {
   if (/mobile money|wave|orange money|mtn money|moov money/i.test(rawText)) method = 'Mobile Money';
   else if (/virement|transfert bancaire/i.test(rawText)) method = 'Virement';
   else if (/ch[eè]que/i.test(rawText)) method = 'Chèque';
+  else if (/carte bancaire|paiement par carte|\bcb\b|\btpe\b|visa|mastercard/i.test(rawText)) method = 'Carte bancaire';
 
   const lineItems = extractLineItems(lines, total);
+  const vat = extractVat(lines);
   const labelType = type === 'income' ? 'Vente' : 'Achat';
   const transactionLabel = party ? `${labelType} — ${party}` : `${labelType} — document scanné`;
   let confidence = 34;
@@ -3437,6 +3663,8 @@ function parseReceiptText(text, fileName) {
     transactionLabel,
     confidence: Math.min(96, confidence),
     lineItems,
+    vatAmount: vat.vatAmount,
+    vatRate: vat.vatRate,
     documentTitle: `${type === 'income' ? 'Reçu' : 'Facture'} — ${party || 'Document scanné'}`
   };
 }
@@ -3543,7 +3771,7 @@ function buildReportNarrative({ period, current, previous, breakdown, topExpense
   if (readiness.checklistDone < 5) recommendations.push(`Complétez les ${5 - readiness.checklistDone} pièce${5 - readiness.checklistDone > 1 ? 's' : ''} manquante${5 - readiness.checklistDone > 1 ? 's' : ''} de votre dossier.`);
   recommendations.push(`Gardez une réserve équivalente à ${current.expense > 0 ? Math.max(1, Math.ceil(current.expense / Math.max(1, current.income || 1))) : 1} mois de dépenses pour absorber les imprévus.`);
 
-  const plain = `Rapport financier Sika — ${period.label}\n\n${paragraphs.map(stripHTML).join('\n\n')}\n\nPoints d’attention :\n${attentions.map(item => `- ${item}`).join('\n')}\n\nRecommandations :\n${recommendations.map(item => `- ${item}`).join('\n')}`;
+  const plain = `Rapport financier TrackMoney — ${period.label}\n\n${paragraphs.map(stripHTML).join('\n\n')}\n\nPoints d’attention :\n${attentions.map(item => `- ${item}`).join('\n')}\n\nRecommandations :\n${recommendations.map(item => `- ${item}`).join('\n')}`;
 
   return { paragraphs, attentions, recommendations, plain, quality };
 }
@@ -3576,7 +3804,7 @@ function reportCoreHTML(data, printMode = false) {
       <div class="report-brand">
         <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M8 23v-6M15 23V10M22 23V5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></svg></span>
         <span class="report-brand-copy">
-          <strong>sika.</strong>
+          <strong>trackmoney.</strong>
           <small>Votre activité, en toute clarté</small>
         </span>
       </div>
@@ -3621,7 +3849,7 @@ function reportCoreHTML(data, printMode = false) {
     </div>
 
     <section class="report-section">
-      <div class="report-section-head"><h3>Lecture de Sika</h3><span>${data.quality}/10 de fiabilité</span></div>
+      <div class="report-section-head"><h3>Lecture de TrackMoney</h3><span>${data.quality}/10 de fiabilité</span></div>
       <div class="report-narrative">
         <div class="ai-narrative-head">
           <span class="ai-mark">${icon('sparkles')}</span>
@@ -3665,7 +3893,7 @@ function reportCoreHTML(data, printMode = false) {
     </div>
 
     <div class="report-footer">
-      <span>Rapport généré par <strong>Sika</strong> le ${todayLongLabel()} · données déclaratives de l’activité</span>
+      <span>Rapport généré par <strong>TrackMoney</strong> le ${todayLongLabel()} · données déclaratives de l’activité</span>
       <span>${escapeHTML(state.profile.business)} · ${escapeHTML(state.profile.city)}, ${escapeHTML(state.profile.country)}</span>
     </div>`;
 }
@@ -3673,6 +3901,17 @@ function reportCoreHTML(data, printMode = false) {
 function renderReport() {
   const page = $('.page[data-page="report"]');
   if (!page) return;
+  if (!hasAccountingData()) {
+    page.innerHTML = `
+      <div class="page-head">
+        <div class="page-head-main">
+          <p class="eyebrow">Analyse financière</p>
+          <h1 class="page-title" id="reportTitle">Rapport financier<em>.</em></h1>
+        </div>
+      </div>
+      ${emptyStateHTML('Aucun état de synthèse pour l’instant.', 'Importez des documents ou ajoutez des opérations avant de générer vos états de synthèse.')}`;
+    return;
+  }
   const data = getReportData(state.reportPeriod);
   page.innerHTML = `
     <div class="page-head">
@@ -3706,7 +3945,7 @@ function renderReport() {
           <div class="quality-score"><strong>${data.quality}</strong><span>/ 10</span></div>
           <div class="quality-meter"><span style="width:${data.quality * 10}%"></span></div>
           <div class="quality-list">
-            <div class="quality-item">${icon('check-circle')} ${state.documents.length} documents vérifiés</div>
+            <div class="quality-item">${icon('check-circle')} ${state.documents.filter(doc => !doc.status || doc.status === 'Vérifié').length} documents vérifiés</div>
             <div class="quality-item">${icon('check-circle')} ${data.activeMonths} mois de données</div>
             <div class="quality-item">${icon('check-circle')} ${data.current.count} opérations analysées</div>
           </div>
@@ -3737,6 +3976,7 @@ function renderReport() {
 }
 
 function copyReportSummary() {
+  if (!requireAccountingData()) return;
   const data = getReportData(state.reportPeriod);
   const text = data.narrative.plain;
   if (navigator.clipboard?.writeText) {
@@ -3765,6 +4005,7 @@ function fallbackCopyText(text) {
 }
 
 function printReport() {
+  if (!requireAccountingData()) return;
   const data = getReportData(state.reportPeriod);
   const html = `<div class="print-page"><article class="report-sheet" style="padding:0;border:0;box-shadow:none;background:#fff">${reportCoreHTML(data, true)}</article></div>`;
   launchPrint(html);
@@ -3862,8 +4103,8 @@ function renderFinancing() {
     <section class="financing-hero">
       <div class="financing-hero-copy">
         <span class="hero-badge">${icon('sparkles')} Dossier ${readiness.score >= 80 ? 'prêt à présenter' : 'en cours de préparation'}</span>
-        <h2>Votre activité parle déjà aux financeurs.</h2>
-        <p>${readiness.score >= 80 ? 'Vos données sont régulières et vos documents commencent à raconter une histoire solide. Il ne reste qu’à finaliser les pièces.' : 'Chaque reçu scanné et chaque vente enregistrée rendent votre dossier plus lisible. Complétez les éléments manquants pour gagner en crédibilité.'}</p>
+        <h2>${hasAccountingData() ? 'Votre activité parle déjà aux financeurs.' : 'Votre dossier commence ici.'}</h2>
+        <p>${!hasAccountingData() ? 'Ajoutez vos premières opérations : votre score sera calculé uniquement à partir de vos données.' : readiness.score >= 80 ? 'Vos données sont régulières et vos documents commencent à raconter une histoire solide. Il ne reste qu’à finaliser les pièces.' : 'Chaque reçu scanné et chaque vente enregistrée rendent votre dossier plus lisible. Complétez les éléments manquants pour gagner en crédibilité.'}</p>
         <div class="financing-hero-chips">
           <span class="hero-chip">${icon('check-circle')} ${readiness.activeMonths} mois documentés</span>
           <span class="hero-chip">${icon('shield')} ${readiness.docs} preuves vérifiées</span>
@@ -3894,13 +4135,13 @@ function renderFinancing() {
           <div class="readiness-list">${readinessComponentsHTML(readiness)}</div>
           <div class="financing-tip">
             ${icon('sparkles')}
-            <p><strong>Le conseil de Sika :</strong> ${readiness.docs < 4 ? 'ajoutez quelques reçus de ventes récentes. La régularité des preuves pèse plus lourd qu’un seul gros chiffre.' : 'votre historique est déjà lisible. Concentrez-vous sur les pièces administratives encore manquantes.'}</p>
+            <p><strong>Le conseil de TrackMoney :</strong> ${readiness.docs < 4 ? 'ajoutez quelques reçus de ventes récentes. La régularité des preuves pèse plus lourd qu’un seul gros chiffre.' : 'votre historique est déjà lisible. Concentrez-vous sur les pièces administratives encore manquantes.'}</p>
           </div>
         </section>
 
         <section class="card financing-card">
           <div class="financing-card-head">
-            <div><h2>Complétez les pièces</h2><p>Cochez ce que vous avez déjà, Sika met à jour votre score.</p></div>
+            <div><h2>Complétez les pièces</h2><p>Cochez ce que vous avez déjà, TrackMoney met à jour votre score.</p></div>
             <span class="status-pill neutral">${readiness.checklistDone}/5</span>
           </div>
           ${checklistHTML(readiness)}
@@ -3973,6 +4214,7 @@ function updateSimulatorUI() {
 }
 
 function openDossierDialog() {
+  if (!requireAccountingData()) return;
   const readiness = getReadiness();
   const simulation = getLoanSimulation();
   const suggested = getSuggestedLoan();
@@ -3985,7 +4227,7 @@ function openDossierDialog() {
       <div class="dossier-preview-head">
         <div class="dossier-preview-brand">
           <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M8 23v-6M15 23V10M22 23V5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></svg></span>
-          <strong>sika.</strong>
+          <strong>trackmoney.</strong>
         </div>
         <div class="dossier-preview-meta">
           <span>Dossier de financement</span>
@@ -4024,6 +4266,7 @@ function openDossierDialog() {
 }
 
 function printDossier() {
+  if (!requireAccountingData()) return;
   const readiness = getReadiness();
   const simulation = getLoanSimulation();
   const suggested = getSuggestedLoan();
@@ -4038,7 +4281,7 @@ function printDossier() {
         <div class="report-letterhead">
           <div class="report-brand">
             <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M8 23v-6M15 23V10M22 23V5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></svg></span>
-            <span class="report-brand-copy"><strong>sika.</strong><small>Dossier de financement</small></span>
+            <span class="report-brand-copy"><strong>trackmoney.</strong><small>Dossier de financement</small></span>
           </div>
           <div class="report-letterhead-meta">
             <span class="report-kind">Dossier de financement</span>
@@ -4055,14 +4298,14 @@ function printDossier() {
           <div class="report-kpi"><span>Chiffre d’affaires / 6 mois</span><strong>${formatNumber(readiness.semester.income)} <small>${escapeHTML(CURRENCY)}</small></strong><em>${readiness.activeMonths} mois documentés</em></div>
           <div class="report-kpi"><span>Capacité mensuelle</span><strong>${formatNumber(suggested.monthlyCapacity)} <small>${escapeHTML(CURRENCY)}</small></strong><em>plafond indicatif</em></div>
         </div>
-        <section class="report-section"><div class="report-section-head"><h3>Synthèse de l’activité</h3><span>Analyse Sika</span></div>
+        <section class="report-section"><div class="report-section-head"><h3>Synthèse de l’activité</h3><span>Analyse TrackMoney</span></div>
           <div class="report-narrative"><p>${escapeHTML(state.profile.business)} exerce une activité de commerce de proximité documentée sur ${readiness.activeMonths} mois. Les encaissements enregistrés sur les six derniers mois s’élèvent à <strong>${formatAmount(readiness.semester.income)}</strong>, pour un bénéfice net cumulé de <strong>${formatAmount(readiness.semester.net)}</strong>. Le bénéfice mensuel moyen retenu est de <strong>${formatAmount(readiness.avgMonthlyNet)}</strong>.</p><p>La demande simulée porte sur <strong>${formatAmount(simulation.amount)}</strong> remboursables sur ${simulation.months} mois, avec une mensualité estimée à <strong>${formatAmount(simulation.monthlyPayment)}</strong>. Cette mensualité représente ${formatPercent(simulation.ratio)} % du bénéfice mensuel moyen.</p></div>
         </section>
         <div class="report-bottom-grid">
           <section><div class="report-section-head"><h3>Score de préparation</h3><span>${readiness.score}/100</span></div>${components}</section>
           <section><div class="report-section-head"><h3>Documents disponibles</h3><span>${state.documents.length}</span></div>${docList ? `<ul style="font-size:9px;line-height:1.8;color:#52665c;padding-left:14px">${docList}</ul>` : '<p style="font-size:9px;color:#6f8078">Aucun document disponible.</p>'}</section>
         </div>
-        <div class="report-footer"><span>Document généré par <strong>Sika</strong> · données déclaratives de l’activité</span><span>Ne constitue pas une offre de crédit.</span></div>
+        <div class="report-footer"><span>Document généré par <strong>TrackMoney</strong> · données déclaratives de l’activité</span><span>Ne constitue pas une offre de crédit.</span></div>
       </article>
     </div>`;
   closeDialog('dossierDialog');
@@ -4092,14 +4335,28 @@ function launchPrint(html) {
 function aiStorageKey() {
   return activeSession && activeSession.userId ? `sika.ai.${activeSession.userId}` : AI_STORAGE_KEY;
 }
+/* La clé API est propre au compte : déchiffrée en mémoire à la connexion,
+   chiffrée avec la clé du compte sur le disque, jamais incluse dans les exports.
+   En mode démo, elle n'est gardée qu'en mémoire. */
 function getAIKey() {
-  try { return localStorage.getItem(aiStorageKey()) || ''; } catch (error) { return ''; }
+  return aiKeyMemory || '';
 }
 function setAIKey(value) {
+  const clean = String(value || '').trim();
+  aiKeyMemory = clean;
+  if (!activeSession || activeSession.mode !== 'account') return true;
+  const storageKey = aiStorageKey();
   try {
-    const clean = String(value || '').trim();
-    if (clean) localStorage.setItem(aiStorageKey(), clean);
-    else localStorage.removeItem(aiStorageKey());
+    if (!clean) {
+      localStorage.removeItem(storageKey);
+    } else if (vaultKey) {
+      const key = vaultKey;
+      Vault.encrypt(key, clean)
+        .then(blob => localStorage.setItem(storageKey, blob))
+        .catch(error => console.warn('Clé IA non enregistrable', error));
+    } else {
+      localStorage.setItem(storageKey, clean);
+    }
     return true;
   } catch (error) {
     console.warn('Clé IA non enregistrable', error);
@@ -4135,14 +4392,27 @@ function allDueItems() {
     ...(state.debts || []).map(item => ({ ...item, kind: 'debt' })),
     ...(state.receivables || []).map(item => ({ ...item, kind: 'receivable' }))
   ];
-  return items.map(item => ({
-    ...item,
-    overdue: item.status !== 'settled' && item.dueDate < today,
-    dueLabel: dueDayLabel(item.dueDate)
-  })).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  return items.map(item => {
+    const paid = dueItemPaid(item);
+    const remaining = Math.max(0, roundMoney((Number(item.amount) || 0) - paid));
+    const settled = item.status === 'settled' || (paid > 0 && remaining <= 0);
+    return {
+      ...item,
+      paid,
+      remaining,
+      settled,
+      overdue: !settled && item.dueDate < today,
+      dueLabel: dueDayLabel(item.dueDate)
+    };
+  }).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 }
 
-function openDueItems() { return allDueItems().filter(item => item.status !== 'settled'); }
+/* Échéances en cours : « amount » y représente le reste à régler. */
+function openDueItems() {
+  return allDueItems()
+    .filter(item => !item.settled)
+    .map(item => ({ ...item, total: item.amount, amount: item.remaining }));
+}
 
 function dueItemTotals() {
   const open = openDueItems();
@@ -4167,36 +4437,7 @@ function guessExpenseCategory(text) {
   return 'Autres dépenses';
 }
 
-function settleDueItem(id) {
-  const item = allDueItems().find(entry => entry.id === id);
-  if (!item || item.status === 'settled') return;
-  const isDebt = item.kind === 'debt';
-  state.transactions.push({
-    id: uid('tx'),
-    type: isDebt ? 'expense' : 'income',
-    label: `${item.label || (isDebt ? 'Paiement' : 'Encaissement')} — ${item.party}`,
-    amount: Number(item.amount) || 0,
-    date: todayISO(),
-    category: isDebt ? guessExpenseCategory(`${item.label} ${item.party}`) : 'Ventes',
-    method: 'Espèces',
-    party: item.party,
-    note: `Règlement enregistré depuis l’assistant (${isDebt ? 'dette réglée' : 'créance encaissée'}).`,
-    source: 'manuel',
-    documentId: null,
-    createdAt: new Date().toISOString()
-  });
-  if (isDebt) state.debts = (state.debts || []).filter(entry => entry.id !== id);
-  else state.receivables = (state.receivables || []).filter(entry => entry.id !== id);
-  saveState();
-  renderAssistant();
-  updateChrome();
-  showToast(
-    isDebt ? 'Dette réglée' : 'Créance encaissée',
-    `${formatAmount(item.amount)} ${isDebt ? 'payés à' : 'reçus de'} ${item.party}. L’opération a été ajoutée au journal.`
-  );
-}
-
-function openDueDialog(item = null, kind = 'debt') {
+function openDueDialog(item = null, kind = 'debt', presetParty = '') {
   const dialog = $('#debtDialog');
   if (!dialog) return;
   const form = $('#debtForm');
@@ -4214,7 +4455,8 @@ function openDueDialog(item = null, kind = 'debt') {
   $('#debtKindDebt').checked = resolvedKind === 'debt';
   $('#debtKindReceivable').checked = resolvedKind === 'receivable';
   $('#debtAmount').value = item?.amount || '';
-  $('#debtParty').value = item?.party || '';
+  $('#debtParty').value = item?.party || presetParty || '';
+  populatePartyOptions(resolvedKind);
   $('#debtLabel').value = item?.label || '';
   $('#debtDueDate').value = item?.dueDate || toISODate(addDays(new Date(), 7));
   $('#debtNote').value = item?.note || '';
@@ -4228,7 +4470,7 @@ function saveDueForm() {
   const data = new FormData(form);
   const id = String(data.get('debt-id') || '');
   const kind = data.get('debt-kind') === 'receivable' ? 'receivable' : 'debt';
-  const amount = Math.round(Number(data.get('debt-amount')) || 0);
+  const amount = roundMoney(data.get('debt-amount'));
   const party = String(data.get('debt-party') || '').trim();
   const label = String(data.get('debt-label') || '').trim();
   const dueDate = String(data.get('debt-due-date') || '');
@@ -4240,39 +4482,54 @@ function saveDueForm() {
 
   const payload = { type: kind, amount, party, label, dueDate, note };
   if (id) {
-    const existing = allDueItems().find(entry => entry.id === id);
+    const found = findRawDue(id);
+    const existing = found ? found.item : null;
+    const paid = dueItemPaid(existing);
+    const previousKind = found ? (found.listName === 'debts' ? 'debt' : 'receivable') : kind;
+    if (existing && paid > 0 && previousKind !== kind) {
+      showFormError($('#debtFormError'), 'Cette échéance a déjà des paiements : son type ne peut plus changer.');
+      return;
+    }
+    if (amount < paid) {
+      showFormError($('#debtFormError'), SikaI18n.trf('Le montant ne peut pas être inférieur aux paiements déjà enregistrés ({amount}).', { amount: formatAmount(paid) }));
+      return;
+    }
     const updated = {
+      ...(existing || {}),
       id,
-      status: 'open',
       createdAt: existing?.createdAt || new Date().toISOString(),
+      payments: existing?.payments || [],
       ...payload
     };
+    recomputeDueStatus(updated);
+    linkDueToContact(updated, kind);
     state.debts = (state.debts || []).filter(entry => entry.id !== id);
     state.receivables = (state.receivables || []).filter(entry => entry.id !== id);
     if (kind === 'debt') state.debts.push(updated);
     else state.receivables.push(updated);
-    showToast('Échéance mise à jour', `${party} · ${formatAmount(amount)}.`);
+    showToast('Échéance mise à jour', `${updated.party} · ${formatAmount(amount)}.`);
   } else {
     const target = kind === 'debt' ? state.debts : state.receivables;
-    target.push({ id: uid(kind === 'debt' ? 'debt' : 'rec'), ...payload, status: 'open', createdAt: new Date().toISOString() });
-    showToast(kind === 'debt' ? 'Dette enregistrée' : 'Créance enregistrée', `${party} · ${formatAmount(amount)} · échéance le ${formatDate(dueDate)}.`);
+    const created = { id: uid(kind === 'debt' ? 'debt' : 'rec'), ...payload, payments: [], status: 'open', createdAt: new Date().toISOString() };
+    linkDueToContact(created, kind);
+    target.push(created);
+    showToast(kind === 'debt' ? 'Dette enregistrée' : 'Créance enregistrée', `${created.party} · ${formatAmount(amount)} · échéance le ${formatDate(dueDate)}.`);
   }
   saveState();
   closeDialog('debtDialog');
-  renderAssistant();
-  updateChrome();
+  refreshPartnerViews();
 }
 
 function deleteDueFromDialog() {
   const id = $('#debtId')?.value || '';
   if (!id) return;
   const item = allDueItems().find(entry => entry.id === id);
+  if (item && item.paid > 0 && !window.confirm(SikaI18n.tr('Supprimer cette échéance ?\n\nLes paiements déjà enregistrés restent dans votre journal.'))) return;
   state.debts = (state.debts || []).filter(entry => entry.id !== id);
   state.receivables = (state.receivables || []).filter(entry => entry.id !== id);
   saveState();
   closeDialog('debtDialog');
-  renderAssistant();
-  updateChrome();
+  refreshPartnerViews();
   if (item) showToast('Échéance supprimée', `${item.party} · ${formatAmount(item.amount)}.`);
 }
 
@@ -4521,7 +4778,7 @@ function agentReportText(data = buildAgentReportData()) {
   const { period, months, forecast, anomalies, readiness, totals, missing, recommendations } = data;
   const lines = [];
   lines.push(`RAPPORT FINANCIER — ${state.profile.business}`);
-  lines.push(`${todayLongLabel()} · généré par l’assistant Sika · montants en ${CURRENCY}`);
+  lines.push(`${todayLongLabel()} · généré par l’assistant TrackMoney · montants en ${CURRENCY}`);
   lines.push('');
   lines.push('1. SITUATION DU MOIS');
   lines.push(`• Ventes : ${formatAmount(period.current.income)} · Dépenses : ${formatAmount(period.current.expense)} · Résultat : ${formatAmount(period.current.net)}`);
@@ -4772,7 +5029,7 @@ function agentAnalysisHTML() {
         </div>
       </div>
       ${agentState.busy === 'analysis'
-        ? `<div class="agent-typing"><span></span><span></span><span></span><em>Sika analyse vos chiffres…</em></div>`
+        ? `<div class="agent-typing"><span></span><span></span><span></span><em>TrackMoney analyse vos chiffres…</em></div>`
         : `<div class="agent-ai-text">${miniMarkdown(agentState.analysis)}</div>`}
     </section>`;
 }
@@ -4807,6 +5064,17 @@ function miniMarkdown(text) {
 }
 
 function agentReportHTML(data) {
+  if (!hasAccountingData()) {
+    return `
+    <section class="card agent-card">
+      <div class="agent-card-head">
+        <div>
+          <h2>${icon('file')} Rapport financier actualisé</h2>
+          <p>Aucune donnée comptable pour l’instant. Le rapport apparaîtra dès votre première opération.</p>
+        </div>
+      </div>
+    </section>`;
+  }
   const aiReport = Boolean(agentState.report);
   const text = aiReport ? agentState.report : agentReportText(data);
   return `
@@ -4832,7 +5100,7 @@ function agentChatHTML() {
       <section class="card agent-card">
         <div class="agent-card-head">
           <div>
-            <h2>${icon('bot')} Poser une question à Sika</h2>
+            <h2>${icon('bot')} Poser une question à TrackMoney</h2>
             <p>« Vais-je pouvoir payer le loyer cette semaine ? », « Comment réduire mes charges ? »…</p>
           </div>
         </div>
@@ -4846,7 +5114,7 @@ function agentChatHTML() {
     <section class="card agent-card">
       <div class="agent-card-head">
         <div>
-          <h2>${icon('bot')} Poser une question à Sika</h2>
+          <h2>${icon('bot')} Poser une question à TrackMoney</h2>
           <p>L’assistant connaît vos chiffres et répond avec vos données réelles.</p>
         </div>
       </div>
@@ -4870,7 +5138,7 @@ function renderAssistant() {
   page.innerHTML = `
     <div class="page-head">
       <div class="page-head-main">
-        <p class="eyebrow">${SikaI18n.tr('Assistant Sika')}</p>
+        <p class="eyebrow">${SikaI18n.tr('Assistant TrackMoney')}</p>
         <h1 class="page-title" id="assistantTitle">${SikaI18n.tr('Votre copilote financier')}<em>.</em></h1>
         <p class="page-subtitle">${SikaI18n.tr('Dettes et créances, alertes, prévision de trésorerie et rapport prêt à présenter — avec ou sans IA connectée.')}</p>
       </div>
@@ -5049,11 +5317,10 @@ function agentSystemPrompt() {
   const languageName = {
     fr: 'français',
     en: 'anglais',
-    ar: 'arabe standard moderne',
-    ary: 'darija marocaine (arabe dialectal marocain, écrit en caractères arabes)'
+    ar: 'arabe standard moderne'
   }[SikaI18n.getLanguage()] || 'français';
   return [
-    'Tu es Sika, l’assistant financier personnel d’un petit commerce de proximité.',
+    'Tu es TrackMoney, l’assistant financier personnel d’un petit commerce de proximité.',
     'Tu t’adresses à une commerçante qui n’est pas comptable : langage simple, phrases courtes, ton bienveillant et concret.',
     `Tu réponds toujours en ${languageName} et tu utilises la devise ${CURRENCY}.`,
     'Tu cites uniquement les chiffres présents dans les données fournies : tu n’inventes jamais de montants.',
@@ -5113,7 +5380,7 @@ async function runAgentAnalysis() {
     });
     agentState.analysis = text;
     agentState.analysisAt = new Date();
-    showToast('Analyse terminée', 'Sika a analysé vos finances et listé ses recommandations.');
+    showToast('Analyse terminée', 'TrackMoney a analysé vos finances et listé ses recommandations.');
   } catch (error) {
     showToast('Analyse impossible', error.message, 'error');
   } finally {
@@ -5124,6 +5391,7 @@ async function runAgentAnalysis() {
 
 async function runAgentReport() {
   if (agentState.busy) return;
+  if (!requireAccountingData()) return;
   if (!aiEnabled()) {
     showToast('Assistant IA non connecté', 'Le rapport local est déjà disponible ci-dessous. Activez l’IA pour une rédaction enrichie.', 'error');
     return;
@@ -5157,7 +5425,7 @@ async function askAgent() {
   const question = String(input?.value || '').trim();
   if (!question) return;
   if (!aiEnabled()) {
-    showToast('Assistant IA non connecté', 'Ajoutez votre clé API dans les paramètres pour discuter avec Sika.', 'error');
+    showToast('Assistant IA non connecté', 'Ajoutez votre clé API dans les paramètres pour discuter avec TrackMoney.', 'error');
     return;
   }
   agentState.chat.push({ role: 'user', content: question });
@@ -5212,6 +5480,7 @@ async function copyTextToClipboard(text) {
 }
 
 async function copyAgentReport() {
+  if (!requireAccountingData()) return;
   const text = agentState.report || agentReportText();
   const done = await copyTextToClipboard(text);
   if (done) showToast('Rapport copié', 'Collez-le dans un email, WhatsApp ou un document Word.');
@@ -5226,7 +5495,7 @@ function agentReportPrintHTML() {
     <article class="print-page agent-print">
       <header class="agent-print-head">
         <div>
-          <p class="agent-print-brand">sika.</p>
+          <p class="agent-print-brand">trackmoney.</p>
           <h1>Rapport financier</h1>
           <p>${escapeHTML(state.profile.business)} · ${escapeHTML(state.profile.owner)} · ${escapeHTML([state.profile.city, state.profile.country].filter(Boolean).join(', '))}</p>
         </div>
@@ -5237,11 +5506,12 @@ function agentReportPrintHTML() {
       </header>
       <pre class="agent-print-text">${escapeHTML(text)}</pre>
       ${aiText ? `<h2 class="agent-print-sub">Lecture de l’assistant IA (${escapeHTML(aiModelLabel())})</h2><pre class="agent-print-text">${escapeHTML(aiText)}</pre>` : ''}
-      <footer class="agent-print-foot">Rapport généré localement par Sika — document de travail à remettre à votre banque ou organisme de financement.</footer>
+      <footer class="agent-print-foot">Rapport généré localement par TrackMoney — document de travail à remettre à votre banque ou organisme de financement.</footer>
     </article>`;
 }
 
 function printAgentReport() {
+  if (!requireAccountingData()) return;
   launchPrint(agentReportPrintHTML());
 }
 
@@ -5344,12 +5614,12 @@ function renderSettings() {
         <section class="card settings-card">
           <div class="settings-card-head">
             <span class="settings-head-icon">${icon('settings')}</span>
-            <div><h2>Préférences</h2><p>Adaptez le comportement de Sika à votre quotidien.</p></div>
+            <div><h2>Préférences</h2><p>Adaptez le comportement de TrackMoney à votre quotidien.</p></div>
           </div>
           <div class="preference-list">
             ${preferenceRowHTML('notifications', 'Notifications et rappels', 'Recevoir un rappel lorsqu’un justificatif manque.', state.preferences.notifications)}
             ${preferenceRowHTML('autoCategorize', 'Tri automatique des reçus', 'Classer automatiquement les documents par catégorie.', state.preferences.autoCategorize)}
-            ${preferenceRowHTML('aiInsights', 'Analyses et conseils', 'Afficher l’œil de Sika et les recommandations personnalisées.', state.preferences.aiInsights)}
+            ${preferenceRowHTML('aiInsights', 'Analyses et conseils', 'Afficher l’œil de TrackMoney et les recommandations personnalisées.', state.preferences.aiInsights)}
           </div>
           <div class="settings-note">${icon('sparkles')} L’extraction et l’analyse fonctionnent directement dans votre navigateur.</div>
         </section>
@@ -5391,19 +5661,19 @@ function renderSettings() {
             <div><h2>Compte</h2><p>Votre session et vos données locales.</p></div>
           </div>
           <div class="account-panel">
-            <span class="account-avatar">${escapeHTML(getInitials(profile.owner || activeSession?.identifier || 'Sika', 'SI'))}</span>
+            <span class="account-avatar">${escapeHTML(getInitials(profile.owner || activeSession?.identifier || 'TrackMoney', 'TM'))}</span>
             <div class="account-copy">
               <strong>${activeSession?.mode === 'demo' ? '<span>Mode démo</span>' : escapeHTML(activeSession?.identifier || 'Compte local')}</strong>
               <small>${activeSession?.mode === 'demo' ? '<span>Données fictives — aucun compte réel</span>' : `<span>Connecté en tant que</span> ${escapeHTML(profile.owner || profile.business || 'commerçant')}`}</small>
             </div>
-            <span class="account-badge">${activeSession?.mode === 'demo' ? 'Démo' : 'Local'}</span>
+            <span class="account-badge">${activeSession?.mode === 'demo' ? 'Démo' : vaultKey ? 'Chiffré' : 'Local'}</span>
           </div>
           <div class="account-actions">
             ${activeSession?.mode === 'demo'
               ? `<button type="button" class="btn btn-secondary btn-sm" data-action="exit-demo">${icon('log-out', 'icon-sm')} Quitter la démo</button>`
               : `<button type="button" class="btn btn-secondary btn-sm" data-action="logout">${icon('log-out', 'icon-sm')} Se déconnecter</button>`}
           </div>
-          <div class="settings-note">${icon('shield')} Vos transactions, documents et synthèses sont isolés par compte. Aucune donnée de démonstration n’est visible par un nouveau compte.</div>
+          <div class="settings-note">${icon('shield')} Vos données sont chiffrées avec votre mot de passe et séparées des autres comptes. Un nouveau compte démarre toujours vide.</div>
         </section>
 
         <section class="card settings-card">
@@ -5434,10 +5704,10 @@ function renderSettings() {
         <section class="about-card">
           <div class="about-logo-row">
             <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M8 23v-6M15 23V10M22 23V5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></svg></span>
-            <strong>sika.</strong>
+            <strong>trackmoney.</strong>
           </div>
           <h3>Une identité financière pour les petits commerces.</h3>
-          <p>Sika transforme les reçus, les ventes et les dépenses du quotidien en une comptabilité claire et en un dossier de financement crédible.</p>
+          <p>TrackMoney transforme les reçus, les ventes et les dépenses du quotidien en une comptabilité claire et en un dossier de financement crédible.</p>
           <div class="about-meta">${icon('info')} Version ${APP_VERSION} · prototype commerçant</div>
         </section>
       </div>
@@ -5462,12 +5732,12 @@ function saveSettingsForm() {
 
 function exportStateJSON() {
   const payload = {
-    application: 'Sika',
+    application: 'TrackMoney',
     version: APP_VERSION,
     exportedAt: new Date().toISOString(),
     ...state
   };
-  downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `sika-donnees-${todayISO()}.json`);
+  downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `trackmoney-donnees-${todayISO()}.json`);
   showToast('Données exportées', 'Le fichier JSON contient vos opérations, documents et préférences.');
 }
 
@@ -5485,9 +5755,11 @@ function resetAppData() {
       currency: state.currency,
       language: state.language,
       preferences: state.preferences,
-      ai: state.ai
+      ai: state.ai,
+      contacts: state.contacts || []
     };
     state = createDefaultState();
+    state.contacts = keep.contacts;
     state.profile = keep.profile;
     state.currency = keep.currency;
     state.language = keep.language;
@@ -5545,12 +5817,15 @@ function toggleNotifications() {
 
 /* ---------- Journalisation et suppression ---------- */
 function showFormError(element, message) {
-  const error = $('#txFormError');
+  // Le message s'affiche dans la zone d'erreur du formulaire concerné
+  // (auparavant toujours dans celui des transactions, donc invisible ailleurs).
+  const isErrorBox = Boolean(element && element.classList && element.classList.contains('form-error'));
+  const error = isErrorBox ? element : (element?.closest?.('form')?.querySelector('.form-error') || $('#txFormError'));
   if (error) {
-    error.textContent = message;
+    error.textContent = SikaI18n.tr(message);
     error.hidden = false;
   }
-  element?.focus();
+  if (!isErrorBox) element?.focus();
 }
 
 function saveTransactionForm() {
@@ -5578,6 +5853,7 @@ function saveTransactionForm() {
     Object.assign(existing, { type, label, amount, date, category, method, party, note });
     const doc = state.documents.find(item => item.transactionId === existing.id);
     if (doc) Object.assign(doc, { type, amount, date, category, party });
+    syncPaymentFromTransaction(existing);
     saveState();
     closeDialog('transactionDialog');
     renderCurrentPage();
@@ -5609,6 +5885,7 @@ function deleteTransactionFromDialog() {
   state.documents.forEach(doc => {
     if (doc.transactionId === id) doc.transactionId = null;
   });
+  unlinkPaymentForTransaction(id);
   saveState();
   closeDialog('transactionDialog');
   renderCurrentPage();
@@ -5616,7 +5893,7 @@ function deleteTransactionFromDialog() {
   showToast('Opération supprimée', 'L’opération a été retirée du journal.');
 }
 
-function saveScannedTransaction() {
+async function saveScannedTransaction() {
   const form = $('#scanForm');
   if (!form) return;
   const extraction = scannerState.extraction || {};
@@ -5627,6 +5904,7 @@ function saveScannedTransaction() {
   const category = form.querySelector('[name="category"]').value;
   const method = form.querySelector('[name="method"]').value;
   const party = form.querySelector('[name="party"]').value.trim();
+  const vat = Math.max(0, roundMoney(form.querySelector('[name="vat"]')?.value));
 
   if (!label) {
     showToast('Libellé manquant', 'Indiquez un libellé pour cette opération.', 'error');
@@ -5641,6 +5919,11 @@ function saveScannedTransaction() {
   if (!date || date > todayISO()) {
     showToast('Date invalide', 'Choisissez une date valide, pas dans le futur.', 'error');
     form.querySelector('[name="date"]')?.focus();
+    return;
+  }
+  if (vat >= amount) {
+    showToast('TVA incohérente', 'La TVA doit être inférieure au montant total.', 'error');
+    form.querySelector('[name="vat"]')?.focus();
     return;
   }
 
@@ -5659,6 +5942,7 @@ function saveScannedTransaction() {
     note: extraction.note || '',
     source: 'scan',
     documentId,
+    vat,
     createdAt: now
   };
   const image = scannerState.image && !scannerState.image.startsWith('blob:') ? scannerState.image : '';
@@ -5676,16 +5960,18 @@ function saveScannedTransaction() {
     confidence: extraction.confidence || 0,
     docNumber: extraction.docNumber || '',
     lineItems: extraction.lineItems || [],
+    vat,
+    vatRate: vat ? (Number(extraction.vatRate) || 0) : 0,
     image,
     uploadedAt: now
   };
 
   state.transactions.unshift(transaction);
   state.documents.unshift(documentRecord);
-  let saved = saveState(true);
+  let saved = await persistState(true);
   if (!saved && documentRecord.image) {
     documentRecord.image = '';
-    saved = saveState(true);
+    saved = await persistState(true);
     if (saved) showToast('Document ajouté sans aperçu', 'Le stockage local est saturé : l’aperçu n’a pas pu être conservé.', 'error');
   }
   if (!saved) {
@@ -5866,7 +6152,7 @@ function handleGlobalClick(event) {
         break;
       }
       case 'settle-due':
-        settleDueItem(id);
+        openPaymentDialog({ dueId: id });
         break;
       case 'delete-due':
         deleteDueFromDialog();
@@ -5896,6 +6182,7 @@ function handleGlobalClick(event) {
         printAgentReport();
         break;
       default:
+        handlePartnerAction(action, actionTarget);
         break;
     }
     return;
@@ -5909,6 +6196,14 @@ function handleGlobalClick(event) {
 
 function handleGlobalChange(event) {
   const target = event.target;
+  if (target.name === 'debt-kind' && target.closest('#debtForm')) {
+    populatePartyOptions(target.value);
+    return;
+  }
+  if (target.id === 'paymentDue') {
+    fillPaymentFor(target.value);
+    return;
+  }
   if (target.name === 'type' && target.closest('#transactionForm')) {
     const selected = target.value;
     const currentId = $('#txId').value;
@@ -5923,7 +6218,7 @@ function handleGlobalChange(event) {
     saveState(true);
     updateChrome();
     if (key === 'notifications' && target.checked) {
-      showToast('Notifications activées', 'Sika vous rappellera quand un justificatif manque.');
+      showToast('Notifications activées', 'TrackMoney vous rappellera quand un justificatif manque.');
     }
     return;
   }
@@ -5935,7 +6230,7 @@ function handleGlobalChange(event) {
     } else if (target.checked) {
       showToast('Assistant IA activé', 'Analyses, rapport et lecture des reçus par Claude sont disponibles.');
     } else {
-      showToast('Assistant IA désactivé', 'Sika repasse en analyse locale, 100 % dans votre navigateur.');
+      showToast('Assistant IA désactivé', 'TrackMoney repasse en analyse locale, 100 % dans votre navigateur.');
     }
     renderSettings();
     return;
@@ -5965,6 +6260,12 @@ function handleGlobalSubmit(event) {
   } else if (formId === 'debtForm') {
     event.preventDefault();
     saveDueForm();
+  } else if (formId === 'contactForm') {
+    event.preventDefault();
+    saveContactForm();
+  } else if (formId === 'paymentForm') {
+    event.preventDefault();
+    savePaymentForm();
   } else if (formId === 'agentAskForm') {
     event.preventDefault();
     askAgent();
