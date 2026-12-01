@@ -131,6 +131,31 @@
           </label>
           <p class="form-error" id="authLoginError" role="alert" hidden></p>
           <button type="submit" class="btn btn-primary btn-lg btn-block">Se connecter</button>
+          <button type="button" class="auth-link" id="forgotPasswordLink">Mot de passe oublié ?</button>
+        </form>
+
+        <form id="authRecoverForm" class="auth-form" hidden novalidate>
+          <label class="field">
+            <span>E-mail ou téléphone</span>
+            <input id="recoverIdentifier" name="identifier" type="text" autocomplete="username" required>
+          </label>
+          <label class="field">
+            <span>Code de récupération</span>
+            <input id="recoverCode" name="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="TM-XXXX-XXXX-XXXX-XXXX" required data-no-translate>
+          </label>
+          <div class="auth-form-row">
+            <label class="field">
+              <span>Nouveau mot de passe</span>
+              <input id="recoverPassword" name="password" type="password" autocomplete="new-password" placeholder="6 caractères minimum" required>
+            </label>
+            <label class="field">
+              <span>Confirmer le mot de passe</span>
+              <input id="recoverConfirm" name="confirm" type="password" autocomplete="new-password" placeholder="••••••••" required>
+            </label>
+          </div>
+          <p class="form-error" id="authRecoverError" role="alert" hidden></p>
+          <button type="submit" class="btn btn-primary btn-lg btn-block">Changer le mot de passe</button>
+          <button type="button" class="auth-link" id="backToLoginLink">Retour à la connexion</button>
         </form>
 
         <form id="authSignupForm" class="auth-form" hidden novalidate>
@@ -722,12 +747,71 @@
     </div>
   </dialog>
 
+  <dialog class="modal" id="recoveryDialog" aria-labelledby="recoveryDialogTitle">
+    <div class="modal-shell">
+      <div class="modal-head">
+        <div>
+          <p class="modal-eyebrow">Sécurité</p>
+          <h2 id="recoveryDialogTitle">Votre code de récupération</h2>
+        </div>
+      </div>
+      <div class="modal-body">
+        <p class="recovery-text">Notez-le ou faites une capture d’écran. Si vous oubliez votre mot de passe, ce code vous permet de retrouver vos données.</p>
+        <div class="recovery-code" id="recoveryCodeValue" data-no-translate></div>
+        <p class="recovery-warning">Il ne sera plus affiché.</p>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary" id="recoveryCopyButton">Copier</button>
+        <span class="modal-foot-spacer"></span>
+        <button type="button" class="btn btn-primary" id="recoveryDoneButton">C’est noté</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="modal" id="passwordDialog" aria-labelledby="passwordDialogTitle">
+    <div class="modal-shell">
+      <div class="modal-head">
+        <div>
+          <p class="modal-eyebrow">Compte</p>
+          <h2 id="passwordDialogTitle">Changer le mot de passe</h2>
+        </div>
+        <button type="button" class="icon-button" data-close-dialog="passwordDialog" aria-label="Fermer">
+          <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+        </button>
+      </div>
+      <form id="passwordForm" novalidate>
+        <div class="modal-body">
+          <div class="form-grid">
+            <label class="field field-span-2">
+              <span>Mot de passe actuel</span>
+              <input type="password" id="currentPassword" autocomplete="current-password" required>
+            </label>
+            <label class="field">
+              <span>Nouveau mot de passe</span>
+              <input type="password" id="newPassword" autocomplete="new-password" placeholder="6 caractères minimum" required>
+            </label>
+            <label class="field">
+              <span>Confirmer le mot de passe</span>
+              <input type="password" id="newPasswordConfirm" autocomplete="new-password" required>
+            </label>
+          </div>
+          <p class="form-error" id="passwordFormError" role="alert" hidden></p>
+        </div>
+        <div class="modal-foot">
+          <span class="modal-foot-spacer"></span>
+          <button type="button" class="btn btn-secondary" data-close-dialog="passwordDialog">Annuler</button>
+          <button type="submit" class="btn btn-primary" id="passwordSubmitButton">Enregistrer</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
   <div class="toast-stack" id="toastStack" aria-live="polite" aria-atomic="false"></div>
   <div class="print-area" id="printArea" aria-hidden="true"></div>
 
-  <script src="i18n.js?v=2.0.0"></script>
-  <script src="vault.js?v=2.0.0"></script>
-  <script src="partners.js?v=2.0.0"></script>
-  <script src="app.js?v=2.0.0"></script>
+  <script src="i18n.js?v=2.1.0"></script>
+  <script src="vault.js?v=2.1.0"></script>
+  <script src="partners.js?v=2.1.0"></script>
+  <script src="app.js?v=2.1.0"></script>
 </body>
 </html>
