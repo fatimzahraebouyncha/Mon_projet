@@ -277,6 +277,16 @@ pas modifiées) :
 7. **Erreurs de formulaire invisibles** dans la fenêtre des dettes et créances.
 8. « Tous vérifiés » s'affichait même quand des documents restaient à vérifier.
 
+## Version 2.3
+
+- **Couleurs** : rose, jaune et noir (barre latérale rose, plus de marron ni de bloc vert).
+- **Lecture des factures** : l'OCR lit maintenant la photo d'origine jusqu'à 2200 px (au lieu
+  d'une copie à 1050 px, illisible pour une facture A4). Le total est pris sur la ligne
+  « TTC / à payer » et vérifié avec HT + TVA ; les dates d'échéance ou de facture initiale
+  sont écartées ; les émetteurs connus (Maroc Telecom, inwi, RADEEMA, Lydec…) donnent le nom
+  et la catégorie. Vérifié sur une facture d'eau, une facture Maroc Telecom, une quittance
+  de loyer et une facture d'avoir (enregistrée comme revenu « Autre revenu »).
+
 ## Version 2.2
 
 - **Nouveau style** : couleurs plus franches (crème, framboise, jaune, sauge), titres en
@@ -337,7 +347,7 @@ mon_projet/
 ├── pages.css       # transactions, scanner, documents
 ├── screens.css     # rapport, financement, assistant IA, paramètres, responsive, impression
 ├── auth.css        # écran d'accueil, onboarding, bannière démo, overrides RTL
-├── theme.css       # thème 2.2 : couleurs, typographie, animations légères
+├── theme.css       # thème : rose, jaune, noir, typographie, animations légères
 ├── i18n.js         # dictionnaires FR/EN/AR et moteur de traduction DOM
 ├── vault.js        # coffre-fort par compte : clé dérivée du mot de passe, chiffrement AES-GCM
 ├── partners.js     # clients, fournisseurs, dettes, paiements et moyens de paiement
@@ -348,5 +358,5 @@ mon_projet/
 └── README.md
 ```
 
-Application : **TrackMoney 2.2.0** · comptes chiffrés et isolés, trois langues, devise au choix,
+Application : **TrackMoney 2.3.0** · comptes chiffrés et isolés, trois langues, devise au choix,
 clients & fournisseurs, données de démonstration relatives à la date du jour.

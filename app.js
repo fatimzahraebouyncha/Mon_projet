@@ -12,7 +12,7 @@ const SESSION_KEY = 'sika.session.v1';
 const LANGUAGE_KEY = 'sika.lang.v1';
 const AI_STORAGE_KEY = 'sika.ai.v1'; // ancienne clé globale (migration)
 const DEMO_USER_ID = 'demo';
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.3.0';
 let CURRENCY = 'FCFA';
 const CURRENCIES = ['FCFA', 'MAD', 'EUR', 'USD', 'GHS', 'NGN'];
 // Valeur approximative d'une unité en FCFA : sert uniquement à adapter les seuils
@@ -3394,6 +3394,7 @@ function resetScanner() {
   revokeScannerPreview();
   scannerState.phase = 'idle';
   scannerState.fileName = '';
+  scannerState.sourceFile = null;
   scannerState.image = '';
   scannerState.extraction = null;
   scannerState.savedTransactionId = null;
@@ -3470,6 +3471,7 @@ async function handleScanFile(file) {
   const token = scannerState.token;
   scannerState.phase = 'processing';
   scannerState.fileName = file.name;
+  scannerState.sourceFile = file;
   scannerState.extraction = null;
   scannerState.fallback = false;
   scannerState.progress = { step: 1, pct: 8 };
@@ -3553,11 +3555,46 @@ function withTimeout(promise, ms) {
   ]);
 }
 
+/* Image envoyée à l'OCR : la photo d'origine jusqu'à 2200 px (le texte d'une facture A4
+   devient illisible pour l'OCR à 1050 px). La copie compressée sert au stockage et à l'IA. */
+function ocrSourceImage(file, fallback) {
+  if (!file) return Promise.resolve(fallback);
+  return new Promise(resolve => {
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      try {
+        const ratio = Math.min(2, 2200 / Math.max(image.width, image.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(image.width * ratio));
+        canvas.height = Math.max(1, Math.round(image.height * ratio));
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.imageSmoothingQuality = 'high';
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        resolve(canvas);
+      } catch (error) {
+        resolve(fallback);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(fallback);
+    };
+    image.src = url;
+  });
+}
+
 async function runOCR(imageData, token, fileName) {
   let worker = null;
   try {
     if (!navigator.onLine) throw new Error('Hors ligne');
     await loadTesseractScript();
+    const source = await ocrSourceImage(scannerState.sourceFile, imageData);
+    if (token !== scannerState.token) return;
     if (token !== scannerState.token) return;
     setScanStep(2, 38);
     worker = await Tesseract.createWorker('fra', 1, {
@@ -3575,7 +3612,7 @@ async function runOCR(imageData, token, fileName) {
       return;
     }
     activeOCRWorker = worker;
-    const result = await withTimeout(worker.recognize(imageData), 90000);
+    const result = await withTimeout(worker.recognize(source), 90000);
     activeOCRWorker = null;
     await worker.terminate();
     worker = null;
@@ -3780,45 +3817,166 @@ function extractAmountTokens(text, totalLine = false) {
     .filter(value => value >= minimum && value <= 50000000);
 }
 
-/* TVA : montant (et taux s'il est indiqué) lus sur la ligne « TVA ». */
-function extractVat(lines) {
-  for (const line of lines) {
-    if (!/\bt\.?\s?v\.?\s?a\b|\bvat\b/i.test(line)) continue;
-    const rateMatch = line.match(/(\d{1,2}(?:[.,]\d{1,2})?)\s*%/);
-    const vatRate = rateMatch ? Number(rateMatch[1].replace(',', '.')) : 0;
-    const amounts = extractAmountTokens(rateMatch ? line.replace(rateMatch[0], ' ') : line, true);
-    const vatAmount = amounts.length ? Math.max(...amounts) : 0;
-    if (vatAmount || vatRate) return { vatAmount, vatRate };
-  }
-  return { vatAmount: 0, vatRate: 0 };
+/* ---------- Lecture locale des factures (OCR) ----------
+   Testée sur de vraies factures marocaines : eau (RADEEMA), Maroc Telecom, quittance de
+   loyer, facture d'avoir. Le total est cherché d'abord sur les lignes « TTC / à payer »,
+   puis vérifié avec HT + TVA ; les dates d'échéance ou de facture initiale sont écartées. */
+const KNOWN_ISSUERS = [
+  { re: /maroc\s*telecom|itissalat\s*al[\s-]*maghrib|monespacemt/, name: 'Maroc Telecom', category: 'Communication' },
+  { re: /\binwi\b/, name: 'inwi', category: 'Communication' },
+  { re: /orange\s*(maroc|cote|ci\b|senegal|mali|cameroun|business)/, name: 'Orange', category: 'Communication' },
+  { re: /\bmtn\b(?!\s*(mobile\s*)?money)/, name: 'MTN', category: 'Communication' },
+  { re: /\bmoov\b(?!\s*money)/, name: 'Moov', category: 'Communication' },
+  { re: /radeema/, name: 'RADEEMA', category: 'Électricité' },
+  { re: /lydec/, name: 'Lydec', category: 'Électricité' },
+  { re: /\bredal\b/, name: 'Redal', category: 'Électricité' },
+  { re: /amendis/, name: 'Amendis', category: 'Électricité' },
+  { re: /\bonee\b/, name: 'ONEE', category: 'Électricité' },
+  { re: /\bsodeci\b/, name: 'SODECI', category: 'Électricité' },
+  { re: /\bsenelec\b/, name: 'Senelec', category: 'Électricité' },
+  { re: /compagnie ivoirienne d.?electricite/, name: 'CIE', category: 'Électricité' },
+  { re: /afriquia/, name: 'Afriquia', category: 'Transport' },
+  { re: /totalenergies/, name: 'TotalEnergies', category: 'Transport' },
+  { re: /marjane/, name: 'Marjane', category: 'Achats' },
+  { re: /carrefour/, name: 'Carrefour', category: 'Achats' },
+  { re: /metro\s*cash/, name: 'Metro', category: 'Achats' }
+];
+const DATE_PATTERN = /\b(\d{1,2})\s?[\/\-.]\s?(\d{1,2})\s?[\/\-.]\s?(\d{2,4})\b/g;
+
+function knownIssuer(normalized) {
+  return KNOWN_ISSUERS.find(issuer => issuer.re.test(normalized)) || null;
 }
 
+/* Retire d'une ligne ce qui ressemble à un montant sans en être un : dates, taux, téléphones. */
+function amountText(line) {
+  return String(line)
+    .replace(DATE_PATTERN, ' ')
+    .replace(/\b\d{1,2}[\/\-.]\d{4}\b/g, ' ')
+    .replace(/\d{1,3}(?:[.,]\d{1,2})?\s*%/g, ' ')
+    .replace(/\b0\d(?:[ .]?\d{2}){4}\b/g, ' ');
+}
+
+/* Montant d'une ligne de total : le dernier nombre (colonne de droite), de préférence avec centimes. */
+function lineAmount(line) {
+  const text = amountText(line);
+  const tokens = text.match(/\d{1,3}(?:[ .]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?/g) || [];
+  const values = tokens
+    .map(token => ({ token, value: parseAmountToken(token), decimals: /[.,]\d{1,2}$/.test(token) }))
+    .filter(item => item.value > 0 && item.value <= 50000000 && !/^\d{7,}$/.test(item.token));
+  if (!values.length) return { value: 0, decimals: false };
+  const withDecimals = values.filter(item => item.decimals);
+  const pick = (withDecimals.length ? withDecimals : values).at(-1);
+  return { value: pick.value, decimals: pick.decimals };
+}
+
+function totalKind(line) {
+  const value = normalizeText(line);
+  if (/\bttc\b|net\s*a\s*payer|montant\s*a\s*payer|total\s*a\s*payer|reste\s*a\s*payer|a\s*payer\b|la\s*somme\s*de|montant\s*total|total\s*general|grand\s*total|total\s*facture|total\s*du\s*terme/.test(value)) return 'ttc';
+  if (/\bt\s?\.?\s?v\s?\.?\s?a\b|\bvat\b|taxe sur la valeur/.test(value)) return 'vat';
+  if (/hors\s*tax|\bh\.?t\b/.test(value)) return 'ht';
+  if (/\btota[l!1i](?![a-z])|\bmontant\b|\bsomme\b|\bnet\b/.test(value)) return 'total';
+  return '';
+}
+
+function receiptAmounts(lines) {
+  const found = { ttc: [], vat: [], ht: [], total: [] };
+  lines.forEach((line, index) => {
+    const kind = totalKind(line);
+    if (!kind) return;
+    let amount = lineAmount(line);
+    if (!amount.value) {
+      // Montant écrit dans la case voisine (au-dessus ou en dessous de son libellé).
+      const neighbours = [lines[index + 1], lines[index - 1]]
+        .filter(other => other && !totalKind(other))
+        .map(lineAmount)
+        .filter(item => item.value);
+      amount = neighbours.find(item => item.decimals) || neighbours[0] || amount;
+    }
+    if (amount.value) found[kind].push(amount.value);
+  });
+  const ht = found.ht.length ? Math.max(...found.ht) : 0;
+  let vat = found.vat.length ? found.vat[0] : 0;
+  let total = found.ttc.length ? Math.max(...found.ttc) : (found.total.length ? Math.max(...found.total) : 0);
+  if (ht && vat && vat < ht) {
+    const expected = roundCents(ht + vat);
+    const everyAmount = lines.map(lineAmount).map(item => item.value);
+    if (!total || Math.abs(total - expected) > 0.05) {
+      total = everyAmount.find(value => Math.abs(value - expected) <= 0.05) || (total && total > ht ? total : expected);
+    }
+  }
+  if (!total && ht) total = ht;
+  if (vat && total && vat >= total) vat = 0;
+  return { total, ht, vat };
+}
+
+function roundCents(value) {
+  return Math.round(Number(value || 0) * 100) / 100;
+}
+
+function vatRateFrom(lines, vat, ht, total) {
+  for (const line of lines) {
+    if (totalKind(line) !== 'vat') continue;
+    const match = line.match(/(\d{1,2}(?:[.,]\d{1,2})?)\s*%/);
+    if (match) return Number(match[1].replace(',', '.'));
+  }
+  const base = ht || (total && vat ? total - vat : 0);
+  if (!vat || !base) return 0;
+  const rate = (vat / base) * 100;
+  return Math.abs(rate - Math.round(rate)) <= 0.2 ? Math.round(rate) : Math.round(rate * 10) / 10;
+}
+
+/* Date du document : on écarte les échéances, prélèvements, périodes et factures initiales. */
 function extractReceiptDate(text) {
-  const textValue = String(text);
-  const numeric = textValue.match(/\b(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})\b/);
-  if (numeric) {
-    let day = Number(numeric[1]);
-    let month = Number(numeric[2]);
-    let year = Number(numeric[3]);
-    if (year < 100) year += 2000;
-    if (month > 12 && day <= 12) [day, month] = [month, day];
-    const date = new Date(year, month - 1, day, 12);
-    if (date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day) return toISODate(date);
+  const lines = String(text).split(/\r?\n/);
+  const limit = addDays(new Date(), 45);
+  const candidates = [];
+  lines.forEach((line, index) => {
+    const value = normalizeText(line);
+    const previous = normalizeText(lines[index - 1] || '');
+    for (const match of line.matchAll(DATE_PATTERN)) {
+      let day = Number(match[1]);
+      let month = Number(match[2]);
+      let year = Number(match[3]);
+      if (year < 100) year += 2000;
+      if (month > 12 && day <= 12) [day, month] = [month, day];
+      const date = new Date(year, month - 1, day, 12);
+      if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) continue;
+      if (year < 2000 || date > limit) continue;
+      let score = 0;
+      if (/date\s*(de\s*(la\s*)?)?facture|facture.*\bdu\b|\ble\s*:|date\s*:|\bemis|emission|date d.?achat/.test(value)) score += 3;
+      const bad = /initial|echeance|payer avant|avant le|prelevement|debut|\bfin\b|periode|limite|valable|expire|du terme|\bau\b/;
+      if (bad.test(value)) score -= 3;
+      else if (bad.test(previous)) score -= 2;
+      candidates.push({ iso: toISODate(date), score, index });
+    }
+  });
+  if (candidates.length) {
+    candidates.sort((a, b) => b.score - a.score || a.index - b.index);
+    return candidates[0].iso;
   }
   const months = {
-    janvier: 1, fevrier: 2, 'février': 2, mars: 3, avril: 4, mai: 5, juin: 6,
-    juillet: 7, aout: 8, 'août': 8, septembre: 9, octobre: 10, novembre: 11, decembre: 12, 'décembre': 12
+    janvier: 1, fevrier: 2, mars: 3, avril: 4, mai: 5, juin: 6,
+    juillet: 7, aout: 8, septembre: 9, octobre: 10, novembre: 11, decembre: 12
   };
-  const textual = textValue.toLowerCase().match(/\b(\d{1,2})\s+(janvier|février|fevrier|mars|avril|mai|juin|juillet|août|aout|septembre|octobre|novembre|décembre|decembre)\s+(\d{4})\b/);
-  if (textual && months[textual[2]]) {
-    return toISODate(new Date(Number(textual[3]), months[textual[2]] - 1, Number(textual[1]), 12));
-  }
+  const textual = normalizeText(text).match(/\b(\d{1,2})\s+(janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre)\s+(\d{4})\b/);
+  if (textual) return toISODate(new Date(Number(textual[3]), months[textual[2]] - 1, Number(textual[1]), 12));
+  return '';
+}
+
+function documentKind(normalized) {
+  if (/\bavoir\b/.test(normalized) && /factur/.test(normalized)) return 'credit';
+  if (/quittance|\bloyer\b|bailleur/.test(normalized)) return 'rent';
+  if (/facture\s*(d.?)?eau|eau potable|assainissement|electricite|\bkwh\b|releve.*compteur/.test(normalized)) return 'utility';
+  if (/telecom|internet|fibre|forfait|abonnement.*(mobile|fixe)|recharge/.test(normalized)) return 'telecom';
   return '';
 }
 
 function detectType(text) {
   const value = normalizeText(text);
-  const expenseKeywords = ['facture', 'fournisseur', 'achat', 'grossiste', 'tva', 'depense', 'transport', 'taxi', 'carburant', 'loyer', 'electricite', 'salaire'];
+  const kind = documentKind(value);
+  if (kind === 'credit') return { type: 'income', decisive: true };
+  if (kind || knownIssuer(value)) return { type: 'expense', decisive: true };
+  const expenseKeywords = ['facture', 'fournisseur', 'achat', 'grossiste', 'tva', 'depense', 'transport', 'taxi', 'carburant', 'salaire'];
   const incomeKeywords = ['recu', 'vente', 'client', 'encaissement', 'recette', 'merci de votre visite'];
   const expenseScore = expenseKeywords.reduce((score, keyword) => score + (value.includes(keyword) ? 1 : 0), 0);
   const incomeScore = incomeKeywords.reduce((score, keyword) => score + (value.includes(keyword) ? 1 : 0), 0);
@@ -3827,72 +3985,114 @@ function detectType(text) {
 
 function detectCategory(text, type) {
   const value = normalizeText(text);
-  if (type === 'income') return value.includes('gros') ? 'Vente en gros' : 'Ventes';
-  if (/transport|taxi|carburant|essence|coursier/.test(value)) return 'Transport';
-  if (/loyer|bail/.test(value)) return 'Loyer';
-  if (/electricite|c\.i\.e|c ie|sodeci|eau/.test(value)) return 'Électricité';
-  if (/salaire|employe|paie/.test(value)) return 'Salaire';
-  if (/orange|mtn|moov|communication|telephone|credit tel/.test(value)) return 'Communication';
-  if (/grossiste|fournisseur|achat|marchandise|approvisionnement/.test(value)) return 'Achats';
+  const kind = documentKind(value);
+  if (type === 'income') {
+    if (kind === 'credit') return 'Autre revenu';
+    return value.includes('gros') ? 'Vente en gros' : 'Ventes';
+  }
+  const issuer = knownIssuer(value);
+  if (issuer) return issuer.category;
+  if (kind === 'rent') return 'Loyer';
+  if (kind === 'utility') return 'Électricité';
+  if (kind === 'telecom') return 'Communication';
+  if (/transport|taxi|carburant|essence|gasoil|coursier/.test(value)) return 'Transport';
+  if (/salaire|employe|\bpaie\b/.test(value)) return 'Salaire';
+  if (/grossiste|fournisseur|achat|marchandise|approvisionnement|epicerie|produits/.test(value)) return 'Achats';
   return 'Autres dépenses';
 }
 
+function cleanPartyLine(line) {
+  return String(line).replace(/^[\s|#*•\-–—]+|[\s|#*•\-–—\]\[]+$/g, '').replace(/\s{2,}/g, ' ').trim();
+}
+
+function looksLikeName(line) {
+  const clean = cleanPartyLine(line);
+  if (clean.length < 3 || clean.length > 48) return false;
+  const letters = (clean.match(/[A-Za-zÀ-ÿ]/g) || []).length;
+  if (letters / clean.replace(/\s/g, '').length < 0.75) return false;
+  if (!/[A-Za-zÀ-ÿ]{4}/.test(clean)) return false;
+  const value = normalizeText(clean);
+  if (/duplicata|original|copie|\bfactur(e|es|ee)?\b|\bavoir\b|\brecu\b|ticket|\bdate\b|total|montant|merci|adresse|\btel\b|telephone|numero|\bn[°o]\b|client|page|quittance|devis|bon de|description|destinataire|locataire/.test(value)) return false;
+  if (/^\d|\b(rue|avenue|av|bd|boulevard|bp|quartier|route|lot|immeuble|ville de|maroc|morocco)\b/.test(value)) return false;
+  return true;
+}
+
 function detectParty(text, lines) {
-  const value = String(text);
-  const explicit = value.match(/(?:fournisseur|client|vendeur|commerçant|commercant)\s*[:\-]\s*([^\n]{2,60})/i);
-  if (explicit) return explicit[1].trim();
-  const likely = lines.find(line => line.length >= 3 && line.length <= 48 && /[A-Za-zÀ-ÿ]{3}/.test(line) && !/facture|recu|reçu|ticket|date|total|montant|merci|adresse|tel|téléphone|numero|numéro/i.test(line));
-  return likely ? likely.replace(/\s{2,}/g, ' ').trim() : '';
+  const value = normalizeText(text);
+  const issuer = knownIssuer(value);
+  if (issuer) return issuer.name;
+  const explicit = String(text).match(/(?:fournisseur|vendeur|[ée]metteur|commer[çc]ant|soci[ée]t[ée]|raison sociale)\s*[:\-]\s*([^\n]{2,60})/i);
+  if (explicit) return cleanPartyLine(explicit[1]);
+  // Libellé seul sur sa ligne (« Bailleur », « Fournisseur ») : le nom est sur la ligne suivante.
+  const labelIndex = lines.findIndex(line => /^\W*(bailleur|fournisseur|vendeur|[ée]metteur|exp[ée]diteur)\W*$/i.test(line));
+  if (labelIndex >= 0 && lines[labelIndex + 1] && /[A-Za-zÀ-ÿ]{3}/.test(lines[labelIndex + 1])) {
+    return cleanPartyLine(lines[labelIndex + 1]);
+  }
+  // Adresse e-mail ou site de l'émetteur (en haut du document).
+  const domain = String(text).match(/(?:@|www\.)([a-z0-9-]{3,})\.[a-z]{2,4}/i);
+  if (domain && !/gmail|yahoo|hotmail|outlook|live|icloud|menara/i.test(domain[1])) {
+    return domain[1].charAt(0).toUpperCase() + domain[1].slice(1).toLowerCase();
+  }
+  const likely = lines.slice(0, 10).find(looksLikeName);
+  return likely ? cleanPartyLine(likely) : '';
 }
 
 function extractLineItems(lines, total) {
   const items = [];
+  const minimum = ['FCFA', 'NGN'].includes(CURRENCY) ? 100 : 1;
   for (const line of lines) {
-    if (items.length >= 5) break;
-    if (/total|montant|net a payer|net à payer|tva|date|facture|reçu|recu|ticket|merci|fcfa|xof/i.test(line)) continue;
-    const match = line.match(/^(.{2,52}?)\s+(\d{1,3}(?:[ .]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:fcfa|xof|f)?$/i);
-    if (match) {
-      const amount = parseAmountToken(match[2]);
-      if (amount >= 100 && (!total || amount <= total)) {
-        items.push({ description: match[1].replace(/[.:;-]+$/, '').trim(), amount });
-      }
+    if (items.length >= 8) break;
+    if (totalKind(line) || /date|facture|reçu|recu|ticket|merci|\btel\b/i.test(line)) continue;
+    const match = line.match(/^(.{2,60}?)\s+(\d{1,3}(?:[ .]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:fcfa|xof|mad|dh|dhs|eur|€|f)?$/i);
+    if (!match) continue;
+    const amount = parseAmountToken(match[2]);
+    const description = match[1]
+      .replace(/(\s+[\d.,]+\s*(?:fcfa|xof|mad|dh|dhs|eur|€|x)?)+$/i, '')
+      .replace(/[.:;|-]+$/, '')
+      .trim();
+    if (amount >= minimum && (!total || amount <= total) && /[A-Za-zÀ-ÿ]{3}/.test(description)) {
+      items.push({ description, amount });
     }
   }
   return items;
 }
 
 function parseReceiptText(text, fileName) {
-  const rawText = String(text || '').replace(/\u00a0/g, ' ');
+  const rawText = String(text || '').replace(/ /g, ' ');
   const lines = rawText.split(/\r?\n/).map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const normalized = normalizeText(rawText);
   const date = extractReceiptDate(rawText);
   const typeInfo = detectType(rawText);
   const type = typeInfo.type;
   const category = detectCategory(rawText, type);
   const party = detectParty(rawText, lines) || String(fileName || '').replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
 
-  const totalLines = lines.filter(line => /total|montant|net\s*(à|a)?\s*payer|somme|à payer|a payer/i.test(line));
-  let total = 0;
-  if (totalLines.length) {
-    totalLines.forEach(line => {
-      const amounts = extractAmountTokens(line, true);
-      if (amounts.length) total = Math.max(total, ...amounts);
-    });
-  }
+  const amounts = receiptAmounts(lines);
+  let total = amounts.total;
   if (!total) {
-    const candidates = lines.filter(line => !/date|facture|reçu|recu|ticket|tel|téléphone|telephone|n[°o]\s|client/i.test(line));
-    const amounts = candidates.flatMap(extractAmountTokens);
-    if (amounts.length) total = Math.max(...amounts);
+    const candidates = lines
+      .filter(line => !/date|facture|reçu|recu|ticket|tel|téléphone|telephone|n[°o]\s|client|contrat|compteur|identifiant/i.test(line))
+      .flatMap(line => (amountText(line).match(/\d{1,3}(?:[ .]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?/g) || []))
+      .filter(token => !/^\d{7,}$/.test(token));
+    const withDecimals = candidates.filter(token => /[.,]\d{1,2}$/.test(token));
+    const values = (withDecimals.length ? withDecimals : candidates).flatMap(token => extractAmountTokens(token));
+    if (values.length) total = Math.max(...values);
   }
 
   let method = 'Espèces';
   if (/mobile money|wave|orange money|mtn money|moov money/i.test(rawText)) method = 'Mobile Money';
-  else if (/virement|transfert bancaire/i.test(rawText)) method = 'Virement';
+  else if (/virement|transfert bancaire|pr[ée]l[èe]vement/i.test(rawText)) method = 'Virement';
   else if (/ch[eè]que/i.test(rawText)) method = 'Chèque';
   else if (/carte bancaire|paiement par carte|\bcb\b|\btpe\b|visa|mastercard/i.test(rawText)) method = 'Carte bancaire';
 
   const lineItems = extractLineItems(lines, total);
-  const vat = extractVat(lines);
-  const labelType = type === 'income' ? 'Vente' : 'Achat';
+  const vatRate = vatRateFrom(lines, amounts.vat, amounts.ht, total);
+  const kind = documentKind(normalized);
+  const billCategory = ['Électricité', 'Communication'].includes(category);
+  const labelType = kind === 'credit' ? 'Avoir'
+    : type === 'income' ? 'Vente'
+      : kind === 'rent' ? 'Loyer'
+        : billCategory ? 'Facture' : 'Achat';
   const transactionLabel = party ? `${labelType} — ${party}` : `${labelType} — document scanné`;
   let confidence = 34;
   if (total) confidence += 28;
@@ -3912,9 +4112,9 @@ function parseReceiptText(text, fileName) {
     transactionLabel,
     confidence: Math.min(96, confidence),
     lineItems,
-    vatAmount: vat.vatAmount,
-    vatRate: vat.vatRate,
-    documentTitle: `${type === 'income' ? 'Reçu' : 'Facture'} — ${party || 'Document scanné'}`
+    vatAmount: amounts.vat,
+    vatRate,
+    documentTitle: `${kind === 'credit' ? 'Avoir' : (type === 'income' ? 'Reçu' : 'Facture')} — ${party || 'Document scanné'}`
   };
 }
 
