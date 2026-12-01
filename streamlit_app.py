@@ -67,7 +67,22 @@ def main() -> None:
         <style>
           [data-testid="stHeader"] { display: none; }
           .block-container { padding: 0 !important; max-width: 100% !important; }
-          iframe[title="streamlit_components.v1.html"] { display: block; }
+          [data-testid="stVerticalBlock"] { gap: 0 !important; }
+          /* L'iframe occupe exactement l'écran : les fenêtres (ajout d'opération)
+             et la barre de navigation mobile restent visibles sur téléphone. */
+          iframe[title="streamlit_components.v1.html"],
+          iframe[data-testid="stIFrame"] {
+            display: block;
+            width: 100%;
+            height: 100vh !important;
+            height: 100dvh !important;
+          }
+          [data-testid="stElementContainer"]:has(iframe) {
+            flex: 0 0 auto !important;
+            height: 100vh !important;
+            height: 100dvh !important;
+          }
+          [data-testid="stMain"] { overflow: hidden !important; }
         </style>
         """,
         unsafe_allow_html=True,
