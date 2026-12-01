@@ -12,7 +12,7 @@ const SESSION_KEY = 'sika.session.v1';
 const LANGUAGE_KEY = 'sika.lang.v1';
 const AI_STORAGE_KEY = 'sika.ai.v1'; // ancienne clé globale (migration)
 const DEMO_USER_ID = 'demo';
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 let CURRENCY = 'FCFA';
 const CURRENCIES = ['FCFA', 'MAD', 'EUR', 'USD', 'GHS', 'NGN'];
 // Valeur approximative d'une unité en FCFA : sert uniquement à adapter les seuils
@@ -3772,7 +3772,8 @@ function parseAmountToken(token) {
    (auparavant un total de 2 000,00 MAD était ignoré). */
 function extractAmountTokens(text, totalLine = false) {
   const matches = String(text).match(/\d{1,3}(?:[ .]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?/g) || [];
-  const minimum = ['FCFA', 'NGN'].includes(CURRENCY) ? 100 : 1;
+  // Sur une ligne « TOTAL », tout montant compte (ex. 18,00 MAD lu sur un compte en FCFA).
+  const minimum = totalLine ? 0.01 : (['FCFA', 'NGN'].includes(CURRENCY) ? 100 : 1);
   return matches
     .filter(token => totalLine || !(/^\d{4}$/.test(token) && Number(token) >= 1900 && Number(token) <= 2100))
     .map(parseAmountToken)
@@ -4351,7 +4352,7 @@ function renderFinancing() {
     <section class="financing-hero">
       <div class="financing-hero-copy">
         <span class="hero-badge">${icon('sparkles')} Dossier ${readiness.score >= 80 ? 'prêt à présenter' : 'en cours de préparation'}</span>
-        <h2>${hasAccountingData() ? 'Votre activité parle déjà aux financeurs.' : 'Votre dossier commence ici.'}</h2>
+        <h2>${hasAccountingData() ? 'Vos chiffres tiennent la route.' : 'Votre dossier commence ici.'}</h2>
         <p>${!hasAccountingData() ? 'Ajoutez vos premières opérations : votre score sera calculé uniquement à partir de vos données.' : readiness.score >= 80 ? 'Vos données sont régulières et vos documents commencent à raconter une histoire solide. Il ne reste qu’à finaliser les pièces.' : 'Chaque reçu scanné et chaque vente enregistrée rendent votre dossier plus lisible. Complétez les éléments manquants pour gagner en crédibilité.'}</p>
         <div class="financing-hero-chips">
           <span class="hero-chip">${icon('check-circle')} ${readiness.activeMonths} mois documentés</span>
@@ -4377,7 +4378,7 @@ function renderFinancing() {
       <div class="financing-column">
         <section class="card financing-card">
           <div class="financing-card-head">
-            <div><h2>Ce que votre score raconte</h2><p>Les critères qu’un analyste de crédit regarde en priorité.</p></div>
+            <div><h2>Ce que votre score raconte</h2><p>Ce que regarde une banque.</p></div>
             <span class="status-pill">${readiness.score}/100</span>
           </div>
           <div class="readiness-list">${readinessComponentsHTML(readiness)}</div>
@@ -4399,7 +4400,7 @@ function renderFinancing() {
       <div class="financing-column financing-column-side">
         <section class="card simulator-card">
           <div class="simulator-head">
-            <div><h2>Simuler un prêt</h2><p>Estimez une mensualité compatible avec votre activité.</p></div>
+            <div><h2>Simuler un prêt</h2><p>Combien vous paieriez chaque mois.</p></div>
             <span class="status-pill neutral">9 % / an</span>
           </div>
           <div class="sim-body">
@@ -5342,39 +5343,35 @@ function agentReportHTML(data) {
     </section>`;
 }
 
+function agentMessageHTML(message) {
+  if (message.role !== 'assistant') return `<div class="agent-msg user"><p>${escapeHTML(message.content)}</p></div>`;
+  const action = message.view && VIEWS.includes(message.view)
+    ? `<button type="button" class="btn btn-secondary btn-sm agent-msg-action" data-view="${escapeHTML(message.view)}">${escapeHTML(message.label || 'Ouvrir')}</button>`
+    : '';
+  return `<div class="agent-msg assistant">${miniMarkdown(message.content)}${action}</div>`;
+}
+
+/* La discussion marche toujours : aide intégrée sans clé, Claude avec une clé API. */
 function agentChatHTML() {
-  if (!aiEnabled()) {
-    return `
-      <section class="card agent-card">
-        <div class="agent-card-head">
-          <div>
-            <h2>${icon('bot')} Poser une question à TrackMoney</h2>
-            <p>« Vais-je pouvoir payer le loyer cette semaine ? », « Comment réduire mes charges ? »…</p>
-          </div>
-        </div>
-        <div class="agent-empty">
-          ${icon('lock')}
-          <p>Connectez votre clé API Anthropic dans les <button type="button" class="text-link" data-view="settings">paramètres</button> pour discuter avec l’assistant. Sans clé, les analyses locales restent disponibles.</p>
-        </div>
-      </section>`;
-  }
+  const busy = agentState.busy === 'chat';
   return `
     <section class="card agent-card">
       <div class="agent-card-head">
         <div>
-          <h2>${icon('bot')} Poser une question à TrackMoney</h2>
-          <p>L’assistant connaît vos chiffres et répond avec vos données réelles.</p>
+          <h2>${icon('bot')} Une question ?</h2>
+          <p>Sur l’app, la gestion ou vos chiffres.</p>
         </div>
       </div>
-      <div class="agent-chat" id="agentChat">
-        ${agentState.chat.length
-          ? agentState.chat.map(message => `<div class="agent-msg ${message.role}">${message.role === 'assistant' ? miniMarkdown(message.content) : `<p>${escapeHTML(message.content)}</p>`}</div>`).join('')
-          : `<p class="agent-chat-hint">Exemple : « Vais-je pouvoir payer le loyer cette semaine ? »</p>`}
-        ${agentState.busy === 'chat' ? '<div class="agent-msg assistant agent-typing"><span></span><span></span><span></span></div>' : ''}
+      ${agentState.chat.length || busy ? `<div class="agent-chat" id="agentChat">
+        ${agentState.chat.map(agentMessageHTML).join('')}
+        ${busy ? '<div class="agent-msg assistant agent-typing"><span></span><span></span><span></span></div>' : ''}
+      </div>` : ''}
+      <div class="agent-suggestions">
+        ${HELP_SUGGESTIONS.map(text => `<button type="button" class="agent-chip" data-action="ask-suggestion" data-question="${escapeHTML(text)}">${escapeHTML(text)}</button>`).join('')}
       </div>
       <form class="agent-chat-form" id="agentAskForm" novalidate>
-        <input type="text" id="agentQuestionInput" placeholder="Écrivez votre question…" maxlength="300" autocomplete="off" ${agentState.busy === 'chat' ? 'disabled' : ''}>
-        <button type="submit" class="btn btn-primary" ${agentState.busy === 'chat' ? 'disabled' : ''}>${icon('send', 'icon-sm')} Envoyer</button>
+        <input type="text" id="agentQuestionInput" placeholder="Écrivez votre question…" maxlength="300" autocomplete="off" ${busy ? 'disabled' : ''}>
+        <button type="submit" class="btn btn-primary" ${busy ? 'disabled' : ''}>${icon('send', 'icon-sm')} Envoyer</button>
       </form>
     </section>`;
 }
@@ -5574,7 +5571,9 @@ function agentSystemPrompt() {
     'Tu cites uniquement les chiffres présents dans les données fournies : tu n’inventes jamais de montants.',
     'Tu es prudent : tu privilégies la trésorerie, la régularité et la réduction des risques.',
     'Quand une information manque pour conclure, tu le dis et tu indiques précisément quoi compléter.',
-    'Tu termines tes analyses par une courte liste d’actions concrètes à faire cette semaine.'
+    'Tu termines tes analyses par une courte liste d’actions concrètes à faire cette semaine.',
+    'Si on te demande comment faire quelque chose dans l’application, réponds en t’appuyant sur ce guide de TrackMoney :',
+    helpGuideText()
   ].join(' ');
 }
 
@@ -5673,7 +5672,14 @@ async function askAgent() {
   const question = String(input?.value || '').trim();
   if (!question) return;
   if (!aiEnabled()) {
-    showToast('Assistant IA non connecté', 'Ajoutez votre clé API dans les paramètres pour discuter avec TrackMoney.', 'error');
+    // Sans clé API : réponse immédiate de l'aide intégrée.
+    agentState.chat.push({ role: 'user', content: question });
+    agentState.chat.push(localAnswerMessage(question));
+    agentState.chat = agentState.chat.slice(-12);
+    renderAssistant();
+    const chatBox = $('#agentChat');
+    if (chatBox) chatBox.scrollTop = chatBox.scrollHeight;
+    $('#agentQuestionInput')?.focus();
     return;
   }
   agentState.chat.push({ role: 'user', content: question });
@@ -5681,7 +5687,7 @@ async function askAgent() {
   renderAssistant();
   try {
     const context = buildFinanceContext();
-    const history = agentState.chat.slice(-10).map(message => ({ role: message.role, content: message.content }));
+    const history = agentState.chat.slice(-10).map(message => ({ role: message.role, content: String(message.content || '') }));
     const reply = await callClaudeAPI({
       system: agentSystemPrompt(),
       messages: [
@@ -5693,7 +5699,8 @@ async function askAgent() {
     });
     agentState.chat.push({ role: 'assistant', content: reply });
   } catch (error) {
-    agentState.chat.push({ role: 'assistant', content: `Je n’ai pas pu répondre : ${error.message}` });
+    // Claude injoignable : l'aide intégrée prend le relais.
+    agentState.chat.push(localAnswerMessage(question));
   } finally {
     agentState.chat = agentState.chat.slice(-12);
     agentState.busy = '';
@@ -6446,6 +6453,14 @@ function handleGlobalClick(event) {
       case 'print-agent-report':
         printAgentReport();
         break;
+      case 'ask-suggestion': {
+        const field = $('#agentQuestionInput');
+        if (field) {
+          field.value = actionTarget.dataset.question || '';
+          askAgent();
+        }
+        break;
+      }
       default:
         handlePartnerAction(action, actionTarget);
         break;

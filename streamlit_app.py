@@ -23,8 +23,8 @@ BASE_DIR = pathlib.Path(__file__).resolve().parent
 
 APP_TITLE = "TrackMoney — Votre activité, en toute clarté"
 APP_ICON = "🧾"
-CSS_FILES = ("styles.css", "pages.css", "screens.css", "auth.css")
-JS_FILES = ("i18n.js", "vault.js", "partners.js", "app.js")
+CSS_FILES = ("styles.css", "pages.css", "screens.css", "auth.css", "theme.css")
+JS_FILES = ("i18n.js", "vault.js", "partners.js", "helpdesk.js", "app.js")
 COMPONENT_HEIGHT = 940
 
 

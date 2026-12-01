@@ -1,0 +1,194 @@
+/* =========================================================
+   TrackMoney — thème « simple et chaleureux »
+   Fond crème, texte brun, aplats de couleurs franches,
+   boutons en pilule, titres ronds et peu de texte.
+   Chargé en dernier : il ne fait que surcharger l'existant.
+   ========================================================= */
+:root {
+  --tm-cream: #fbf3e9;
+  --tm-brown: #2f2521;
+  --tm-raspberry: #e8295f;
+  --tm-pink: #ffd6e4;
+  --tm-yellow: #fbe863;
+  --tm-sage: #d3e7c4;
+  --tm-peach: #ffddb8;
+  --tm-lilac: #ebddf4;
+
+  --bg: var(--tm-cream);
+  --bg-deep: #f4e6d6;
+  --surface: #fffdf9;
+  --surface-soft: #fbf5ee;
+  --surface-tint: #f6ebdf;
+  --ink: var(--tm-brown);
+  --ink-soft: #55453d;
+  --muted: #7d6c62;
+  --muted-light: #a99a90;
+  --line: #eedfcf;
+  --line-strong: #e0cdba;
+  --forest: var(--tm-brown);
+  --forest-2: #45362f;
+  --forest-3: #5a4840;
+  --green: #2f7d4f;
+  --green-soft: #d9edcb;
+  --green-wash: #eef7e7;
+  --amber: var(--tm-yellow);
+  --amber-deep: #8a5d00;
+  --amber-soft: #fff6c9;
+  --terra: var(--tm-raspberry);
+  --terra-soft: #ffe1ea;
+  --danger: #d8274f;
+  --danger-soft: #ffe1ea;
+  --shadow-xs: none;
+  --shadow-sm: none;
+  --shadow-md: 0 12px 30px rgba(47, 37, 33, .10);
+  --shadow-lg: 0 22px 50px rgba(47, 37, 33, .16);
+  --radius: 18px;
+  --radius-lg: 26px;
+  --radius-xl: 32px;
+  --font-display: "Bricolage Grotesque", "DM Sans", -apple-system, "Segoe UI", sans-serif;
+}
+
+body { background: var(--bg); }
+::selection { background: var(--tm-yellow); color: var(--tm-brown); }
+
+/* ---------- Moins de texte ---------- */
+.page .eyebrow,
+.page-subtitle,
+.sidebar-tip,
+.chart-head .card-subtitle,
+.financing-hero-copy > p,
+.report-side-card > p,
+.settings-card-head p,
+.auth-visual-copy p,
+.auth-visual .eyebrow { display: none !important; }
+
+/* ---------- Titres ---------- */
+.page-title {
+  font-weight: 800;
+  letter-spacing: -.035em;
+  color: var(--ink);
+}
+.page-title em { color: var(--tm-raspberry); }
+.card-title,
+.modal-head h2,
+.auth-heading h2,
+.onboarding-copy h1,
+.auth-visual-copy h1,
+.welcome-card h2,
+.empty-state-card h2,
+.financing-hero h2 { font-weight: 800; letter-spacing: -.02em; }
+.kpi-value,
+.partner-balance strong,
+.recovery-code { font-family: var(--font-display); font-weight: 800; letter-spacing: -.02em; }
+
+/* ---------- Boutons en pilule ---------- */
+.btn,
+.chart-tab,
+.segmented-btn,
+.auth-tab,
+.topbar-chip { border-radius: 999px; }
+.btn-primary { background: var(--tm-brown); border-color: var(--tm-brown); color: var(--tm-cream); box-shadow: none; }
+.btn-primary:hover { background: var(--tm-raspberry); border-color: var(--tm-raspberry); }
+.btn-secondary { border-width: 1.5px; border-color: var(--tm-brown); box-shadow: none; }
+.btn-secondary:hover { background: var(--tm-yellow); }
+
+/* ---------- Cartes à plat ---------- */
+.card,
+.kpi-card,
+.partner-row,
+.empty-state-card { box-shadow: none; border: 1.5px solid var(--line); }
+.topbar { background: rgba(251, 243, 233, .92); border-bottom-color: var(--line); }
+
+/* Indicateurs : un aplat de couleur chacun */
+.kpi-grid > .kpi-card:nth-child(1),
+.partners-summary > .kpi-card:nth-child(1) { background: var(--tm-sage); border-color: transparent; }
+.kpi-grid > .kpi-card:nth-child(2),
+.partners-summary > .kpi-card:nth-child(2) { background: var(--tm-pink); border-color: transparent; }
+.kpi-grid > .kpi-card:nth-child(4) { background: var(--tm-peach); border-color: transparent; }
+.partners-summary > .kpi-card:nth-child(3) { background: var(--tm-lilac); border-color: transparent; }
+.kpi-card.kpi-primary { background: var(--tm-yellow); border-color: transparent; color: var(--ink); box-shadow: none; }
+.kpi-primary::after { display: none; }
+.kpi-primary .kpi-label,
+.kpi-primary .kpi-value,
+.kpi-primary .kpi-value small,
+.kpi-primary .kpi-note { color: var(--ink); }
+.kpi-card .kpi-icon,
+.kpi-primary .kpi-icon { background: rgba(255, 255, 255, .6); color: var(--ink); }
+.kpi-primary .trend.positive,
+.kpi-primary .trend.negative,
+.kpi-primary .trend.neutral { background: rgba(255, 255, 255, .6); color: var(--ink); }
+
+/* Graphiques : vert sauge pour les entrées, rose pour les sorties */
+.chart-bar-income { fill: #6dae7c !important; }
+.chart-bar-expense { fill: #f48fa8 !important; }
+.legend-swatch.income { background: #6dae7c; }
+.legend-swatch.expense { background: #f48fa8; }
+
+/* ---------- Navigation ---------- */
+.sidebar { background: var(--tm-brown); color: var(--tm-cream); }
+.nav-label { color: #b8a397; }
+.nav-item { color: #e3d5c9; border-radius: 999px; }
+.nav-item .icon { color: #c4ada0; }
+.nav-item:hover { background: rgba(255, 255, 255, .07); color: #fff; }
+.nav-item:hover .icon { color: var(--tm-yellow); }
+.nav-item.is-active { background: var(--tm-yellow); color: var(--tm-brown); box-shadow: none; }
+.nav-item.is-active .icon { color: var(--tm-raspberry); }
+.business-switcher { border-radius: 18px; }
+.brand-mark { background: var(--tm-yellow); color: var(--tm-brown); box-shadow: none; }
+
+/* ---------- Blocs forts ---------- */
+.welcome-card { background: var(--tm-raspberry); color: #fff; }
+.welcome-card p { color: rgba(255, 255, 255, .88); }
+.welcome-card .btn-primary { background: var(--tm-yellow); border-color: var(--tm-yellow); color: var(--tm-brown); }
+.welcome-card .btn-secondary { background: transparent; border-color: rgba(255, 255, 255, .7); color: #fff; }
+.welcome-card .btn-secondary:hover { background: rgba(255, 255, 255, .14); }
+.insight-card { background: var(--tm-lilac); border-color: transparent; }
+.insight-card::after { display: none; }
+.financing-hero { background: var(--tm-brown); }
+.auth-visual { background: var(--tm-raspberry); }
+.auth-brand .brand-mark { background: var(--tm-yellow); color: var(--tm-brown); }
+.auth-panel,
+.onboarding-shell { background: var(--tm-cream); }
+.auth-tab.is-active,
+.chart-tab.is-active,
+.segmented-btn.is-active { background: var(--tm-brown); color: var(--tm-cream); box-shadow: none; }
+.empty-state-card .empty-icon { background: var(--tm-yellow); color: var(--tm-brown); }
+
+/* ---------- Assistant ---------- */
+.agent-suggestions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 12px; }
+.agent-chip {
+  padding: 8px 13px;
+  border: 1.5px solid var(--tm-brown);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--tm-brown);
+  font-size: 13px;
+  font-weight: 600;
+  transition: background .2s ease, transform .15s ease;
+}
+.agent-chip:hover { background: var(--tm-yellow); }
+.agent-msg.user { background: var(--tm-brown); }
+.agent-msg-action { margin-top: 10px; }
+
+/* ---------- Un peu de mouvement ---------- */
+@media (prefers-reduced-motion: no-preference) {
+  .page[data-page="overview"].is-active > *,
+  .page[data-page="partners"].is-active > *,
+  .page[data-page="report"].is-active > *,
+  .page[data-page="financing"].is-active > *,
+  .page[data-page="documents"].is-active > * { animation: tm-rise .45s cubic-bezier(.2, .8, .2, 1) both; }
+  .page.is-active > *:nth-child(2) { animation-delay: .05s; }
+  .page.is-active > *:nth-child(3) { animation-delay: .1s; }
+  .page.is-active > *:nth-child(4) { animation-delay: .15s; }
+  .page.is-active > *:nth-child(5) { animation-delay: .2s; }
+  .kpi-card { transition: transform .25s cubic-bezier(.2, .8, .2, 1); }
+  .kpi-card:hover { transform: translateY(-3px) rotate(-.5deg); }
+  .btn:active,
+  .agent-chip:active,
+  .partner-row:active,
+  .nav-item:active { transform: scale(.97); }
+}
+@keyframes tm-rise {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}

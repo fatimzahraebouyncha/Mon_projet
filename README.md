@@ -277,6 +277,17 @@ pas modifiées) :
 7. **Erreurs de formulaire invisibles** dans la fenêtre des dettes et créances.
 8. « Tous vérifiés » s'affichait même quand des documents restaient à vérifier.
 
+## Version 2.2
+
+- **Nouveau style** : couleurs plus franches (crème, framboise, jaune, sauge), titres en
+  Bricolage Grotesque, moins de textes d'accompagnement. Tout est dans `theme.css`, chargé
+  après les autres feuilles : le supprimer suffit pour revenir à l'ancien look.
+- **Assistant** : il répond toujours, même sans clé Claude. Sans clé, il utilise un guide
+  intégré (`helpdesk.js`) : comment faire dans l'app (scanner, paiements, TVA, export,
+  mot de passe oublié…), vos chiffres (bénéfice du mois, qui vous doit, ce que vous devez) et
+  des conseils de gestion simples. Avec une clé, Claude reçoit le même guide.
+- **Scan de démo** : un total sous 100 (ex. « TOTAL 18,00 MAD ») était ignoré en FCFA. Corrigé.
+
 ## Limites du prototype
 
 - **Extraction des reçus** : avec l'IA activée, la photo passe par Claude (excellent taux de
@@ -322,18 +333,20 @@ pas modifiées) :
 ```
 mon_projet/
 ├── index.html      # accueil, onboarding, 9 pages, dialogues, sprite d'icônes
-├── styles.css      # design system (thème forêt/crème/ambre), sidebar, KPI, graphiques
+├── styles.css      # design system de base, sidebar, KPI, graphiques
 ├── pages.css       # transactions, scanner, documents
 ├── screens.css     # rapport, financement, assistant IA, paramètres, responsive, impression
 ├── auth.css        # écran d'accueil, onboarding, bannière démo, overrides RTL
+├── theme.css       # thème 2.2 : couleurs, typographie, animations légères
 ├── i18n.js         # dictionnaires FR/EN/AR et moteur de traduction DOM
 ├── vault.js        # coffre-fort par compte : clé dérivée du mot de passe, chiffrement AES-GCM
 ├── partners.js     # clients, fournisseurs, dettes, paiements et moyens de paiement
+├── helpdesk.js     # guide de l'assistant : réponses sans clé IA, conseils de gestion
 ├── app.js          # logique : comptes, espace chiffré par utilisateur, démo, IA, vues, OCR
 ├── streamlit_app.py# point d'entrée Streamlit (inline l'app statique)
 ├── requirements.txt
 └── README.md
 ```
 
-Application : **TrackMoney 2.1.0** · comptes chiffrés et isolés, trois langues, devise au choix,
+Application : **TrackMoney 2.2.0** · comptes chiffrés et isolés, trois langues, devise au choix,
 clients & fournisseurs, données de démonstration relatives à la date du jour.

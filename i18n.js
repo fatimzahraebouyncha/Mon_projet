@@ -258,6 +258,8 @@
     'Bonsoir': 'Good evening',
     'à {time}': 'at {time}',
     // TrackMoney 2.0 — espace vide, clients & fournisseurs, paiements
+    'Une question ?': 'A question?',
+    'Sur l’app, la gestion ou vos chiffres.': 'About the app, running your shop or your numbers.',
     'Mot de passe oublié ?': 'Forgot password?',
     'Mot de passe oublié': 'Forgot password',
     'Votre code de récupération vous permet de choisir un nouveau mot de passe.': 'Your recovery code lets you choose a new password.',
@@ -651,6 +653,8 @@
     'Bonsoir': 'مساء الخير',
     'à {time}': 'الساعة {time}',
     // TrackMoney 2.0 — espace vide, clients & fournisseurs, paiements
+    'Une question ?': 'لديك سؤال؟',
+    'Sur l’app, la gestion ou vos chiffres.': 'عن التطبيق أو التسيير أو أرقامك.',
     'Mot de passe oublié ?': 'نسيت كلمة المرور؟',
     'Mot de passe oublié': 'نسيت كلمة المرور',
     'Votre code de récupération vous permet de choisir un nouveau mot de passe.': 'يتيح لك رمز الاسترداد اختيار كلمة مرور جديدة.',
