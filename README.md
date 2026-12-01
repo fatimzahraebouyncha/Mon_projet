@@ -1,16 +1,20 @@
-# Sika — Votre activité, en toute clarté
+# TrackMoney — Votre activité, en toute clarté
 
-Sika est un prototype d'**identité financière pour petits commerçants et microentreprises**.
-L'idée : transformer les reçus, factures et ventes du quotidien en une comptabilité claire,
-un tableau de bord lisible et un **dossier de financement** présentable à une banque ou une
-institution de microfinance.
+TrackMoney est un **assistant comptable privé pour petits commerçants et microentreprises**.
+Il transforme les reçus, factures et ventes du quotidien en une comptabilité claire, un
+tableau de bord lisible, des **états de synthèse** et un **dossier de financement**
+présentable à une banque ou une institution de microfinance.
 
 Application web statique (HTML / CSS / JavaScript, sans build ni backend), pensée pour un
 usage simple sur téléphone comme sur ordinateur. L'interface est disponible en **français,
-anglais, arabe et darija marocaine**, avec la **devise de votre choix** (FCFA par défaut,
-MAD, EUR, USD, GHS, NGN). Chaque commerçant crée son propre **compte local** et retrouve
-un espace isolé : transactions, documents, dettes, créances et synthèses ne sont jamais
-mélangés entre deux comptes du même navigateur.
+anglais et arabe**, avec la **devise de votre choix** (FCFA par défaut, MAD, EUR, USD, GHS,
+NGN).
+
+Chaque commerçant a **son propre compte et son propre espace comptable** : profil,
+documents, photos, résultats OCR, opérations, clients, fournisseurs, dettes, paiements,
+tableaux de bord et rapports. Un nouveau compte démarre **toujours vide**, et les données
+de chaque compte sont **chiffrées avec son mot de passe** : un autre compte, même sur le
+même navigateur, ne peut ni les voir ni les lire.
 
 Un **assistant financier intégré** complète le tableau de bord : suivi des dettes et
 créances, détection d'anomalies, prévision de trésorerie, recommandations et rapport
@@ -52,40 +56,73 @@ synchronisation entre appareils.
 | **Vue d'ensemble** | Encaissements, dépenses, bénéfice net, trésorerie estimée, graphique 3/6 mois, activité récente, conseil du jour. |
 | **Assistant IA** | Copilote financier : dettes & créances avec échéances, détection d'anomalies, prévision de trésorerie à 45 jours, recommandations concrètes, rapport financier actualisé, analyse et questions libres avec Claude (option). |
 | **Transactions** | Journal complet : ajout, modification, suppression, recherche, filtres (type, période), pagination. |
-| **Scanner un reçu** | Photo/upload d'un reçu ou d'une facture, extraction automatique (IA Claude ou OCR Tesseract.js en secours), puis validation en un écran. |
-| **Documents** | Tous les justificatifs classés, avec aperçu du reçu, statut de vérification et lien vers l'opération associée. |
+| **Scanner un reçu** | Photo/upload d'un reçu ou d'une facture, extraction automatique (IA Claude ou OCR Tesseract.js en secours) : date, fournisseur, montant, TVA, type de document, moyen de paiement — puis validation en un écran. |
+| **Documents** | Tous les justificatifs classés, avec aperçu du reçu, TVA, statut de vérification et lien vers l'opération associée. |
+| **Clients & fournisseurs** | Fiches clients et fournisseurs, ce qu'ils vous doivent et ce que vous leur devez, paiements partiels ou complets, moyen de paiement, retards, totaux par moyen de paiement. |
 | **Rapport** | Synthèse financière par période (mois, 30 jours, trimestre, semestre) : chiffres clés, analyse rédigée, copie du résumé, impression PDF. |
 | **Financement** | Score de préparation au crédit (0–100), détail des critères, checklist des pièces, simulateur de prêt (montant, durée, mensualité), aperçu et impression du dossier. |
 | **Paramètres** | Profil de l'entreprise, compte local (déconnexion), langue et devise, préférences, connexion de l'assistant IA, export JSON/CSV, réinitialisation ou suppression des opérations. |
 
-## Comptes, onboarding et isolation
+## Comptes, espaces privés et sécurité
 
-- **Inscription** : e-mail ou téléphone + mot de passe (6 caractères minimum). Le mot de
-  passe est salé et haché avec **PBKDF2-SHA-256** via Web Crypto (repli FNV itéré si
-  Web Crypto est indisponible). Aucun mot de passe en clair n'est stocké.
-- **Connexion et session** : session locale (`sika.session.v1`), restaurée au rechargement.
-  La déconnexion se fait dans **Paramètres → Compte**.
+Rien n'est envoyé à un serveur : chaque espace vit dans le navigateur de son propriétaire.
+Le cloisonnement ne se limite pas à l'affichage, il est appliqué au **niveau du stockage**.
+
+- **Un compte = un identifiant unique** (`user_…`), un e-mail ou un téléphone et un mot de
+  passe (6 caractères minimum), haché et salé avec **PBKDF2-SHA-256**. Aucun mot de passe
+  n'est stocké en clair.
+- **Un espace chiffré par compte** : toutes les données du compte (profil, opérations,
+  documents et photos, résultats OCR, clients, fournisseurs, dettes, paiements, réglages)
+  sont compressées puis chiffrées en **AES-GCM 256 bits** avec une clé dérivée du mot de
+  passe (PBKDF2, sel propre au compte) avant d'être écrites dans `sika.data.<userId>`.
+  La clé API Anthropic du compte est chiffrée de la même façon (`sika.ai.<userId>`) et
+  n'apparaît jamais dans les exports. Voir `vault.js`.
+- **Aucune confiance dans les identifiants** : modifier la session, un identifiant de
+  document, de fiche ou de compte ne donne accès à rien — sans la clé du bon compte, ses
+  données restent illisibles. Toutes les recherches, filtres, calculs, rapports et exports
+  partent uniquement des données déchiffrées du compte connecté.
+- **Nouveau compte = espace vide** : aucune donnée existante (ancienne version, démo,
+  autres comptes) n'y est rattachée. L'accueil affiche « Bienvenue dans votre espace
+  comptable. », les documents « Vous n'avez pas encore importé de documents. », et aucun
+  état de synthèse n'est généré tant qu'il n'y a pas de données. Les documents d'exemple du
+  scanner ne s'affichent qu'en mode démo.
+- **Session** : la clé du compte reste en mémoire et, pour survivre au rechargement de
+  l'onglet, dans le stockage de session de l'onglet. Fermer l'onglet ou se déconnecter
+  l'efface : le mot de passe est alors redemandé.
+- **Déconnexion** (Paramètres → Compte) : clé, session, écrans, fenêtres, conversation avec
+  l'IA, analyse en cours, image scannée, filtres et clé API sont effacés de la page avant
+  qu'un autre compte puisse se connecter.
+- **Comptes existants (migration)** : les comptes créés avant cette version gardent toutes
+  leurs données. À leur première connexion, leur clé est créée et leurs données sont
+  chiffrées immédiatement. Les données de l'ancienne version **mono-utilisateur**
+  (`sika.app.v1`), qu'on ne peut pas attribuer de façon fiable à une personne, ne sont plus
+  rattachées automatiquement au premier compte créé (c'était la cause des données
+  « étrangères » visibles par un nouveau compte) : elles restent isolées dans le
+  navigateur, sans être supprimées ni affichées. Les clés de stockage gardent leur
+  préfixe historique `sika.` pour que les comptes existants retrouvent leurs données.
 - **Onboarding** : à la première connexion, l'utilisateur renseigne le nom de la boutique,
   le gérant, le téléphone, la ville, le pays, la devise, la trésorerie de départ et la
   langue. Tout reste modifiable dans **Paramètres**.
-- **Isolation** : chaque compte écrit dans sa propre clé `sika.data.<userId>`. Le mode
-  démo utilise `sika.data.demo`. Transactions, documents, dettes, créances et synthèses
-  ne sont jamais partagés entre deux comptes. La clé IA est également propre au compte
-  (`sika.ai.<userId>`).
-- **Migration** : au premier compte créé sur un navigateur qui contient encore l'ancienne
-  version mono-utilisateur (`sika.app.v1`), les données et l'ancienne clé IA
-  (`sika.ai.v1`) sont rattachées à ce compte, puis les clés historiques sont supprimées.
-- **Langues** : sélecteur sur l'écran d'accueil, dans l'onboarding et dans **Paramètres**.
-  Le français est la langue source ; les textes de l'interface sont traduits, les données
-  saisies ne le sont pas. L'arabe et la darija passent l'interface en **RTL** (barre
-  latérale à droite sur grand écran).
-- **Devise** : FCFA, MAD, EUR, USD, GHS ou NGN. Le symbole s'applique aux montants, aux
-  formulaires, aux exports CSV et aux consignes données à l'IA.
+- **Langues** : français, anglais et arabe (interface en RTL pour l'arabe). La darija n'est
+  plus proposée ; un compte qui l'utilisait passe automatiquement à l'arabe.
+- **Devise** : FCFA, MAD, EUR, USD, GHS ou NGN. Les montants gardent leurs centimes
+  (12,50 MAD s'affiche 12,50).
 
-> **Sécurité** : c'est une authentification de **prototype local**, pas un compte serveur.
-> Les mots de passe sont hachés, mais les données restent lisibles dans le `localStorage`
-> par une personne qui contrôle le navigateur. Pour une mise en production, déplacer
-> l'authentification, le chiffrement et les données côté serveur.
+> **Limite à connaître** : un mot de passe oublié ne peut pas être récupéré (il n'y a pas de
+> serveur) et les données d'un compte restent sur l'appareil où il a été créé.
+
+## Clients, fournisseurs et paiements
+
+- **Fiches** clients et fournisseurs : nom, téléphone, e-mail, note.
+- **À recevoir** (un client vous doit) et **à payer** (vous devez à un fournisseur), avec
+  échéance ; chaque ligne est reliée à sa fiche.
+- **Paiements partiels ou complets** avec date et **moyen de paiement** (espèces, carte
+  bancaire, virement, chèque, Mobile Money, autre). Chaque paiement crée l'opération
+  correspondante dans le journal (encaissement ou dépense) : la trésorerie et les rapports
+  en tiennent compte. Supprimer le paiement, ou son opération dans le journal, remet le
+  reste à régler à jour.
+- Vue d'ensemble : ce que les clients vous doivent, ce que vous devez aux fournisseurs,
+  échéances en retard, totaux encaissés et payés par moyen de paiement sur le mois.
 
 ### Assistant IA
 
@@ -166,7 +203,7 @@ vérité, rien n'est dupliqué).
    ```bash
    git init
    git add .
-   git commit -m "Sika — prototype"
+   git commit -m "TrackMoney — prototype"
    git branch -M main
    git remote add origin https://github.com/<compte>/Mon_projet.git
    git push -u origin main
@@ -194,16 +231,48 @@ L'application fonctionne telle quelle sur GitHub Pages, Netlify, Vercel, etc.
 
 ---
 
+## Streamlit et sessions
+
+`streamlit_app.py` se contente de lire les fichiers du projet et de les servir dans un
+composant HTML. Il ne lit, ne stocke et ne met en cache **aucune donnée d'utilisateur** :
+pas de base de données, pas de `st.session_state` ni de `st.cache_data`/`st.cache_resource`
+contenant des données comptables, pas de fichiers temporaires. Le traitement des documents
+et l'OCR s'exécutent dans le navigateur de chaque commerçant. Deux personnes qui ouvrent
+l'application en même temps n'ont donc rien en commun côté serveur.
+
+## Corrections de la version 2.0
+
+Erreurs de logique identifiées et corrigées (les formules comptables existantes ne sont
+pas modifiées) :
+
+1. **Données d'un autre utilisateur visibles** : le premier compte créé sur un navigateur
+   récupérait automatiquement les anciennes données mono-utilisateur. Supprimé.
+2. **Données lisibles par tous les comptes du navigateur** : elles étaient stockées en
+   clair et une session modifiée suffisait pour ouvrir un autre compte. Chiffrement par
+   compte ajouté.
+3. **Montants arrondis à l'unité** : les dettes et les montants lus par OCR ou par l'IA
+   perdaient leurs centimes (4 166,67 → 4 167), et l'affichage arrondissait 12,50 à 13.
+4. **OCR** : un total entre 1 900 et 2 100 (ex. 2 000,00 MAD) était ignoré car pris pour une
+   année, et tout montant inférieur à 100 était ignoré quelle que soit la devise.
+5. **TVA non extraite** : elle est désormais lue (montant et taux), modifiable et
+   enregistrée avec le document.
+6. **États de synthèse sans données** : le rapport, le dossier de financement et le
+   rapport de l'assistant étaient générés avec des zéros pour un nouveau compte (note de
+   qualité des données affichée à 6,1/10 sans aucune donnée). Ils ne sont plus générés tant
+   qu'aucune opération n'existe.
+7. **Erreurs de formulaire invisibles** dans la fenêtre des dettes et créances.
+8. « Tous vérifiés » s'affichait même quand des documents restaient à vérifier.
+
 ## Limites du prototype
 
 - **Extraction des reçus** : avec l'IA activée, la photo passe par Claude (excellent taux de
   lecture) ; sans clé, l'application utilise Tesseract.js (chargé depuis un CDN) et bascule
   en **saisie manuelle assistée** hors ligne. Les trois exemples restent disponibles et leur
   extraction est simulée côté application.
-- **Comptes locaux** : inscription et connexion propres au navigateur, mot de passe haché
-  localement. Il n'y a ni récupération de mot de passe, ni vérification d'e-mail/SMS, ni
-  synchronisation entre appareils. Vider le stockage du navigateur efface les comptes et
-  les données. Ce n'est **pas** une authentification de production.
+- **Comptes locaux** : inscription et connexion propres au navigateur, données chiffrées
+  avec le mot de passe. Il n'y a ni récupération de mot de passe, ni vérification
+  d'e-mail/SMS, ni synchronisation entre appareils. Vider le stockage du navigateur efface
+  les comptes et les données.
 - **Clé API côté navigateur** : c'est un choix de prototype assumé (aucun backend). La clé
   reste sur l'appareil et la conversation part directement vers Anthropic, mais pour une
   vraie mise en production il faudrait un petit serveur qui garde la clé côté serveur.
@@ -238,17 +307,19 @@ L'application fonctionne telle quelle sur GitHub Pages, Netlify, Vercel, etc.
 
 ```
 mon_projet/
-├── index.html      # accueil, onboarding, 8 pages, dialogues, sprite d'icônes
+├── index.html      # accueil, onboarding, 9 pages, dialogues, sprite d'icônes
 ├── styles.css      # design system (thème forêt/crème/ambre), sidebar, KPI, graphiques
 ├── pages.css       # transactions, scanner, documents
 ├── screens.css     # rapport, financement, assistant IA, paramètres, responsive, impression
 ├── auth.css        # écran d'accueil, onboarding, bannière démo, overrides RTL
-├── i18n.js         # dictionnaires FR/EN/AR/Darija et moteur de traduction DOM
-├── app.js          # logique : comptes locaux, état par utilisateur, démo, IA, vues, OCR
+├── i18n.js         # dictionnaires FR/EN/AR et moteur de traduction DOM
+├── vault.js        # coffre-fort par compte : clé dérivée du mot de passe, chiffrement AES-GCM
+├── partners.js     # clients, fournisseurs, dettes, paiements et moyens de paiement
+├── app.js          # logique : comptes, espace chiffré par utilisateur, démo, IA, vues, OCR
 ├── streamlit_app.py# point d'entrée Streamlit (inline l'app statique)
 ├── requirements.txt
 └── README.md
 ```
 
-Application : **Sika 1.2.2** · comptes locaux, quatre langues, devise au choix et données
-de démonstration relatives à la date du jour.
+Application : **TrackMoney 2.0.0** · comptes chiffrés et isolés, trois langues, devise au choix,
+clients & fournisseurs, données de démonstration relatives à la date du jour.
