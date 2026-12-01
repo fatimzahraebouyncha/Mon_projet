@@ -13,6 +13,32 @@ const DEMO_USER_ID = 'demo';
 const APP_VERSION = '1.2.2';
 let CURRENCY = 'FCFA';
 const CURRENCIES = ['FCFA', 'MAD', 'EUR', 'USD', 'GHS', 'NGN'];
+// Valeur approximative d'une unité en FCFA : sert uniquement à adapter les seuils
+// du score et la plage du simulateur à la devise choisie (pas de conversion des montants).
+const CURRENCY_FCFA_RATE = { FCFA: 1, EUR: 656, USD: 600, MAD: 60, GHS: 50, NGN: 0.4 };
+const LOAN_RANGES = {
+  FCFA: { min: 250000, max: 4000000, step: 50000 },
+  MAD: { min: 5000, max: 70000, step: 1000 },
+  EUR: { min: 500, max: 6000, step: 100 },
+  USD: { min: 500, max: 7000, step: 100 },
+  GHS: { min: 5000, max: 80000, step: 1000 },
+  NGN: { min: 500000, max: 10000000, step: 100000 }
+};
+function fcfaEquivalent(amountInFcfa, currency = CURRENCY) {
+  return amountInFcfa / (CURRENCY_FCFA_RATE[currency] || 1);
+}
+function loanRange(currency = CURRENCY) {
+  return LOAN_RANGES[currency] || LOAN_RANGES.FCFA;
+}
+function clampLoanAmount(amount, currency = CURRENCY) {
+  const range = loanRange(currency);
+  const value = Number(amount) || range.min;
+  const snapped = Math.round(value / range.step) * range.step;
+  return Math.min(range.max, Math.max(range.min, snapped));
+}
+function defaultLoanAmount(currency = CURRENCY) {
+  return clampLoanAmount(fcfaEquivalent(1000000, currency), currency);
+}
 const VIEWS = ['overview', 'assistant', 'transactions', 'documents', 'scanner', 'report', 'financing', 'settings'];
 const DEFAULT_AI_MODEL = 'claude-haiku-5-5';
 const AI_MODELS_FALLBACK = [
@@ -256,6 +282,7 @@ function createDefaultState({ demo = false } = {}) {
       aiInsights: true
     },
     chartPeriod: '6m',
+    overviewPeriod: 'last30',
     reportPeriod: 'month',
     loan: { amount: 1000000, months: 18 },
     debts: [],
@@ -645,11 +672,12 @@ function loadStateForUser(userId) {
     parsed.checklist = parsed.checklist || { identity: false, registry: false, mobileMoney: false, premises: false };
     parsed.preferences = parsed.preferences || { notifications: true, autoCategorize: true, aiInsights: true };
     parsed.chartPeriod = parsed.chartPeriod || '6m';
+    parsed.overviewPeriod = parsed.overviewPeriod === 'month' ? 'month' : 'last30';
     parsed.reportPeriod = parsed.reportPeriod || 'month';
     parsed.loan = parsed.loan || { amount: 1000000, months: 18 };
-    const hasActivity = parsed.transactions.length > 0;
-    parsed.debts = Array.isArray(parsed.debts) ? parsed.debts : (hasActivity ? buildSeedDebts() : []);
-    parsed.receivables = Array.isArray(parsed.receivables) ? parsed.receivables : (hasActivity ? buildSeedReceivables() : []);
+    const seedDemoDueItems = userId === DEMO_USER_ID && parsed.transactions.length > 0;
+    parsed.debts = Array.isArray(parsed.debts) ? parsed.debts : (seedDemoDueItems ? buildSeedDebts() : []);
+    parsed.receivables = Array.isArray(parsed.receivables) ? parsed.receivables : (seedDemoDueItems ? buildSeedReceivables() : []);
     parsed.ai = parsed.ai || { enabled: false, model: DEFAULT_AI_MODEL };
     parsed.ai.model = parsed.ai.model || DEFAULT_AI_MODEL;
     parsed.onboarded = parsed.onboarded !== false;
@@ -974,7 +1002,12 @@ function handleLanguageChange(language) {
 
 function handleCurrencyChange(currency) {
   if (!CURRENCIES.includes(currency)) return;
+  const previousCurrency = CURRENCY;
   CURRENCY = currency;
+  if (state && state.loan && previousCurrency !== currency) {
+    const inFcfa = (Number(state.loan.amount) || 0) * (CURRENCY_FCFA_RATE[previousCurrency] || 1);
+    state.loan.amount = clampLoanAmount(fcfaEquivalent(inFcfa, currency), currency);
+  }
   if (state) {
     state.currency = currency;
     if (activeSession) saveState(true);
@@ -1181,6 +1214,7 @@ function handleOnboardingSubmit(event) {
   state.profile.since = state.profile.since || todayISO();
   const selectedCurrency = String(data.get('currency') || '');
   state.currency = CURRENCIES.includes(selectedCurrency) ? selectedCurrency : CURRENCY;
+  if (!state.transactions.length) state.loan = { amount: defaultLoanAmount(state.currency), months: state.loan?.months || 18 };
   const selectedLanguage = String(data.get('language') || '');
   state.language = SikaI18n.LANGUAGES[selectedLanguage] ? selectedLanguage : SikaI18n.getLanguage();
   state.onboarded = true;
@@ -1355,14 +1389,15 @@ function trendBadgeHTML(trend) {
 
 function getReadiness() {
   const activeMonths = getMonthlySeries(6).filter(month => month.income > 0 || month.expense > 0).length;
-  const positiveMonths = getMonthlySeries(6).filter(month => month.net > 0).length;
+  const regularityMonths = getReferenceMonths(6);
+  const positiveMonths = regularityMonths.filter(month => month.net > 0).length;
   const semester = getFinancials(toISODate(monthStart(-5)), todayISO());
   const currentMonth = getFinancials(toISODate(monthStart(0)), todayISO());
   const checklist = getChecklistItems(activeMonths);
   const checklistDone = checklist.filter(item => item.done).length;
   const docs = state.documents.length;
   const margin = semester.income > 0 ? (semester.net / semester.income) * 100 : 0;
-  const avgMonthlyNet = getMonthlySeries(3).reduce((sum, month) => sum + Math.max(0, month.net), 0) / 3;
+  const avgMonthlyNet = getAvgMonthlyProfit(3);
 
   const components = [
     {
@@ -1377,8 +1412,8 @@ function getReadiness() {
     {
       key: 'regularity',
       label: 'Régularité des revenus',
-      detail: `${positiveMonths} mois bénéficiaire${positiveMonths > 1 ? 's' : ''} sur ${activeMonths || 0}`,
-      score: activeMonths ? Math.round((positiveMonths / activeMonths) * 20) : 0,
+      detail: `${positiveMonths} mois bénéficiaire${positiveMonths > 1 ? 's' : ''} sur ${regularityMonths.length}`,
+      score: regularityMonths.length ? Math.round((positiveMonths / regularityMonths.length) * 20) : 0,
       max: 20,
       icon: 'trending',
       tone: positiveMonths >= 4 ? 'green' : 'amber'
@@ -1405,10 +1440,10 @@ function getReadiness() {
       key: 'capacity',
       label: 'Capacité de remboursement',
       detail: `${formatAmount(Math.round(avgMonthlyNet))} de bénéfice mensuel`,
-      score: Math.round(Math.max(0, Math.min(1, avgMonthlyNet / 260000)) * 15),
+      score: Math.round(Math.max(0, Math.min(1, avgMonthlyNet / fcfaEquivalent(260000))) * 15),
       max: 15,
       icon: 'wallet',
-      tone: avgMonthlyNet >= 150000 ? 'green' : 'amber'
+      tone: avgMonthlyNet >= fcfaEquivalent(150000) ? 'green' : 'amber'
     }
   ];
 
@@ -1455,10 +1490,21 @@ function getChecklistItems(activeMonths = null) {
   return manual;
 }
 
+// Mois pris en compte pour les moyennes : les derniers mois complets ayant de l'activité.
+// Le mois en cours n'est utilisé que s'il n'existe encore aucun mois complet (nouveau compte).
+function getReferenceMonths(months = 3) {
+  const series = getMonthlySeries(months + 1);
+  const current = series[series.length - 1];
+  const hasActivity = month => month.income > 0 || month.expense > 0;
+  const complete = series.slice(0, -1).filter(hasActivity);
+  if (complete.length) return complete;
+  return hasActivity(current) ? [current] : [];
+}
+
 function getAvgMonthlyProfit(months = 3) {
-  const recent = getMonthlySeries(months);
-  const positive = recent.map(month => Math.max(0, month.net));
-  return positive.reduce((sum, value) => sum + value, 0) / Math.max(1, positive.length);
+  const reference = getReferenceMonths(months);
+  if (!reference.length) return 0;
+  return reference.reduce((sum, month) => sum + Math.max(0, month.net), 0) / reference.length;
 }
 
 function getSuggestedLoan() {
@@ -1473,11 +1519,12 @@ function getSuggestedLoan() {
   return {
     monthlyProfit,
     monthlyCapacity: capacity,
-    maxAmount: Math.max(0, Math.round(maxAmount / 50000) * 50000)
+    maxAmount: Math.max(0, Math.floor(maxAmount / loanRange().step) * loanRange().step)
   };
 }
 
 function getLoanSimulation() {
+  state.loan.amount = clampLoanAmount(state.loan.amount);
   const amount = Math.max(0, Number(state.loan.amount) || 0);
   const months = Math.max(1, Number(state.loan.months) || 18);
   const annualRate = 0.09;
@@ -1533,9 +1580,9 @@ function chartMarkup(id, series) {
     const incomeX = center - barWidth - gap / 2;
     const expenseX = center + gap / 2;
     return `
-      <g class="chart-point" data-index="${index}" tabindex="0" role="img" aria-label="${escapeHTML(item.fullLabel)} : ${formatNumber(item.income)} FCFA encaissés, ${formatNumber(item.expense)} FCFA dépensés">
+      <g class="chart-point" data-index="${index}" tabindex="0" role="img" aria-label="${escapeHTML(item.fullLabel)} : ${formatNumber(item.income)} ${escapeHTML(CURRENCY)} encaissés, ${formatNumber(item.expense)} ${escapeHTML(CURRENCY)} dépensés">
         <rect class="chart-hover" x="${groupX}" y="${margin.top}" width="${groupWidth}" height="${plotHeight}"/>
-        <rect class="chart-bar chart-bar-income" x="${incomeX}" y="${bottom - incomeHeight}" width="${barWidth}" height="${incomeHeight}" rx="5" style="--bar-delay:${index * 45}ms"/>
+        <rect class="chart-bar chart-bar-income" x="${incomeX}" y="${bottom - incomeHeight}" width="${barWidth}" height="${incomeHeight}" rx="5" style="fill:url(#${safeId}-income);--bar-delay:${index * 45}ms"/>
         <rect class="chart-bar chart-bar-expense" x="${expenseX}" y="${bottom - expenseHeight}" width="${barWidth}" height="${expenseHeight}" rx="5" style="--bar-delay:${index * 45 + 40}ms"/>
         <text class="chart-axis-text month" x="${center}" y="${height - 10}" text-anchor="middle">${escapeHTML(item.label)}</text>
       </g>`;
@@ -1793,8 +1840,10 @@ function scoreRingHTML(score, className = '') {
 }
 
 function buildDashboardInsight() {
-  const period = getPeriodData('month');
+  const periodKey = overviewPeriodKey();
+  const period = getPeriodData(periodKey);
   const { current, previous } = period;
+  const isMonth = periodKey === 'month';
   const expenses = current.transactions.filter(tx => tx.type === 'expense');
   const breakdown = getBreakdown(expenses, 'expense');
   const topCategory = breakdown[0];
@@ -1803,21 +1852,22 @@ function buildDashboardInsight() {
   const topShare = topCategory ? Math.round(topCategory.share) : 0;
 
   let title = 'Votre activité reste sur la bonne voie.';
-  if (current.net < 0) title = 'Votre trésorerie mérite une attention.';
-  else if (current.margin >= 35) title = 'Votre marge est solide ce mois-ci.';
+  if (!current.count) title = 'Ajoutez vos premières opérations pour voir l’analyse.';
+  else if (current.net < 0) title = 'Votre trésorerie mérite une attention.';
+  else if (current.margin >= 35) title = isMonth ? 'Votre marge est solide ce mois-ci.' : 'Votre marge est solide sur 30 jours.';
   else if (incomeTrend.className === 'positive' && parseFloat(incomeTrend.text.replace(',', '.')) >= 7) title = 'Votre activité gagne de l’élan.';
 
   const comparisonSentence = previous.income > 0
-    ? ` Vos encaissements sont ${incomeTrend.className === 'positive' ? 'en hausse' : incomeTrend.className === 'negative' ? 'en baisse' : 'stables'} de ${incomeTrend.text.replace('+', '')} par rapport à la même période du mois dernier.`
+    ? ` Vos encaissements sont ${incomeTrend.className === 'positive' ? 'en hausse' : incomeTrend.className === 'negative' ? 'en baisse' : 'stables'} de ${incomeTrend.text.replace('+', '')} par rapport ${isMonth ? 'à la même période du mois dernier' : 'aux 30 jours précédents'}.`
     : '';
 
-  const summary = `Ce mois-ci, vous avez encaissé <strong>${formatAmount(current.income)}</strong> et dépensé <strong>${formatAmount(current.expense)}</strong>. Votre bénéfice net s’élève à <strong>${formatAmount(current.net)}</strong>, soit ${formatPercent(current.margin)} % de vos encaissements.${comparisonSentence}`;
+  const summary = `${isMonth ? 'Ce mois-ci' : 'Sur les 30 derniers jours'}, vous avez encaissé <strong>${formatAmount(current.income)}</strong> et dépensé <strong>${formatAmount(current.expense)}</strong>. Votre bénéfice net s’élève à <strong>${formatAmount(current.net)}</strong>, soit ${formatPercent(current.margin)} % de vos encaissements.${comparisonSentence}`;
 
   const bullets = [];
   if (topCategory) {
     bullets.push({
       icon: 'chart',
-      text: `<strong>${escapeHTML(topCategory.category)}</strong> représente ${topShare} % de vos dépenses du mois (${formatAmount(topCategory.amount)}).`,
+      text: `<strong>${escapeHTML(topCategory.category)}</strong> représente ${topShare} % de vos dépenses ${isMonth ? 'du mois' : 'sur 30 jours'} (${formatAmount(topCategory.amount)}).`,
       warn: topCategory.share > 45
     });
   }
@@ -1839,6 +1889,10 @@ function buildDashboardInsight() {
 }
 
 /* ---------- Vue d'ensemble ---------- */
+function overviewPeriodKey() {
+  return state && state.overviewPeriod === 'month' ? 'month' : 'last30';
+}
+
 function renderOverview() {
   const page = $('.page[data-page="overview"]');
   if (!page) return;
@@ -1853,7 +1907,8 @@ function renderOverview() {
     'Voici l’essentiel de {business}. Vos chiffres sont à jour et prêts à raconter votre activité.',
     { business: state.profile.business }
   );
-  const period = getPeriodData('month');
+  const periodKey = overviewPeriodKey();
+  const period = getPeriodData(periodKey);
   const { current, previous } = period;
   const totalIncome = sumTransactions(state.transactions.filter(tx => tx.type === 'income'));
   const totalExpense = sumTransactions(state.transactions.filter(tx => tx.type === 'expense'));
@@ -1880,6 +1935,14 @@ function renderOverview() {
         <button type="button" class="btn btn-secondary" data-action="add-transaction">${icon('plus', 'icon-sm')} Ajouter une opération</button>
         <button type="button" class="btn btn-primary" data-view="scanner">${icon('scan', 'icon-sm')} Scanner un reçu</button>
       </div>
+    </div>
+
+    <div class="overview-period-bar">
+      <div class="chart-tabs" role="group" aria-label="Période des indicateurs">
+        <button type="button" class="chart-tab ${periodKey === 'last30' ? 'is-active' : ''}" data-action="overview-period" data-period="last30">30 derniers jours</button>
+        <button type="button" class="chart-tab ${periodKey === 'month' ? 'is-active' : ''}" data-action="overview-period" data-period="month">Ce mois</button>
+      </div>
+      <span class="overview-period-range">${escapeHTML(period.label)}</span>
     </div>
 
     <div class="kpi-grid">
@@ -3782,7 +3845,9 @@ function renderFinancing() {
   const simulation = getLoanSimulation();
   const suggested = getSuggestedLoan();
   const monthlyProfit = readiness.avgMonthlyNet;
-  const amountPercent = ((state.loan.amount - 250000) / (4000000 - 250000)) * 100;
+  const range = loanRange();
+  state.loan.amount = clampLoanAmount(state.loan.amount);
+  const amountPercent = ((state.loan.amount - range.min) / (range.max - range.min)) * 100;
   const monthsPercent = ((state.loan.months - 6) / (36 - 6)) * 100;
 
   page.innerHTML = `
@@ -3852,8 +3917,8 @@ function renderFinancing() {
             <div class="sim-fields">
               <div class="sim-field">
                 <div class="sim-field-head"><span>Montant du prêt</span><strong id="simAmountValue">${formatAmount(state.loan.amount)}</strong></div>
-                <input class="range-input" type="range" id="simAmount" min="250000" max="4000000" step="50000" value="${state.loan.amount}" style="--range-progress:${amountPercent}%" aria-label="Montant du prêt">
-                <div class="range-scale"><span>250 000</span><span>4 000 000 ${escapeHTML(CURRENCY)}</span></div>
+                <input class="range-input" type="range" id="simAmount" min="${range.min}" max="${range.max}" step="${range.step}" value="${state.loan.amount}" style="--range-progress:${amountPercent}%" aria-label="Montant du prêt">
+                <div class="range-scale"><span>${formatNumber(range.min)}</span><span>${formatNumber(range.max)} ${escapeHTML(CURRENCY)}</span></div>
               </div>
               <div class="sim-field">
                 <div class="sim-field-head"><span>Durée de remboursement</span><strong id="simMonthsValue">${state.loan.months} mois</strong></div>
@@ -3882,7 +3947,7 @@ function renderFinancing() {
   if (amountInput) {
     amountInput.addEventListener('input', event => {
       state.loan.amount = Number(event.target.value);
-      event.target.style.setProperty('--range-progress', `${((state.loan.amount - 250000) / (4000000 - 250000)) * 100}%`);
+      event.target.style.setProperty('--range-progress', `${((state.loan.amount - range.min) / (range.max - range.min)) * 100}%`);
       updateSimulatorUI();
       saveState(true);
     });
@@ -3986,9 +4051,9 @@ function printDossier() {
           <div style="min-width:112px;text-align:center;padding:12px;border:1px solid #dfeee6;border-radius:12px;background:#edf6f0"><div style="font-family:Fraunces,Georgia,serif;font-size:28px;color:#0d3b2e;line-height:1;font-weight:600">${readiness.score}<span style="font-size:11px;color:#6f8078">/100</span></div><div style="font-size:9px;color:#21765a;font-weight:600;margin-top:4px">${readiness.label}</div></div>
         </div>
         <div class="report-kpis">
-          <div class="report-kpi"><span>Bénéfice moyen / mois</span><strong>${formatNumber(readiness.avgMonthlyNet)} <small>FCFA</small></strong><em>sur les 3 derniers mois</em></div>
-          <div class="report-kpi"><span>Chiffre d’affaires / 6 mois</span><strong>${formatNumber(readiness.semester.income)} <small>FCFA</small></strong><em>${readiness.activeMonths} mois documentés</em></div>
-          <div class="report-kpi"><span>Capacité mensuelle</span><strong>${formatNumber(suggested.monthlyCapacity)} <small>FCFA</small></strong><em>plafond indicatif</em></div>
+          <div class="report-kpi"><span>Bénéfice moyen / mois</span><strong>${formatNumber(readiness.avgMonthlyNet)} <small>${escapeHTML(CURRENCY)}</small></strong><em>sur les 3 derniers mois</em></div>
+          <div class="report-kpi"><span>Chiffre d’affaires / 6 mois</span><strong>${formatNumber(readiness.semester.income)} <small>${escapeHTML(CURRENCY)}</small></strong><em>${readiness.activeMonths} mois documentés</em></div>
+          <div class="report-kpi"><span>Capacité mensuelle</span><strong>${formatNumber(suggested.monthlyCapacity)} <small>${escapeHTML(CURRENCY)}</small></strong><em>plafond indicatif</em></div>
         </div>
         <section class="report-section"><div class="report-section-head"><h3>Synthèse de l’activité</h3><span>Analyse Sika</span></div>
           <div class="report-narrative"><p>${escapeHTML(state.profile.business)} exerce une activité de commerce de proximité documentée sur ${readiness.activeMonths} mois. Les encaissements enregistrés sur les six derniers mois s’élèvent à <strong>${formatAmount(readiness.semester.income)}</strong>, pour un bénéfice net cumulé de <strong>${formatAmount(readiness.semester.net)}</strong>. Le bénéfice mensuel moyen retenu est de <strong>${formatAmount(readiness.avgMonthlyNet)}</strong>.</p><p>La demande simulée porte sur <strong>${formatAmount(simulation.amount)}</strong> remboursables sur ${simulation.months} mois, avec une mensualité estimée à <strong>${formatAmount(simulation.monthlyPayment)}</strong>. Cette mensualité représente ${formatPercent(simulation.ratio)} % du bénéfice mensuel moyen.</p></div>
@@ -5226,7 +5291,7 @@ function renderSettings() {
               </label>
               <label class="field">
                 <span>Nom du gérant <em>*</em></span>
-                <input type="text" name="owner" value="${escapeHTML(profile.owner)}" required maxlength="70">
+                <input type="text" name="owner" value="${escapeHTML(profile.owner)}" maxlength="70">
               </label>
               <label class="field">
                 <span>Téléphone</span>
@@ -5243,7 +5308,7 @@ function renderSettings() {
               <label class="field field-span-2">
                 <span>Trésorerie de départ <small>(solde à l’ouverture)</small></span>
                 <span class="input-suffix">
-                  <input type="number" name="openingBalance" value="${Number(profile.openingBalance) || 0}" min="0" step="1000">
+                  <input type="number" name="openingBalance" value="${Number(profile.openingBalance) || 0}" min="0" step="any" inputmode="numeric">
                   <span data-currency-label>${CURRENCY}</span>
                 </span>
               </label>
@@ -5706,6 +5771,11 @@ function handleGlobalClick(event) {
         break;
       case 'chart-period':
         state.chartPeriod = actionTarget.dataset.period === '3m' ? '3m' : '6m';
+        saveState(true);
+        renderOverview();
+        break;
+      case 'overview-period':
+        state.overviewPeriod = actionTarget.dataset.period === 'month' ? 'month' : 'last30';
         saveState(true);
         renderOverview();
         break;
