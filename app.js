@@ -12,7 +12,7 @@ const SESSION_KEY = 'sika.session.v1';
 const LANGUAGE_KEY = 'sika.lang.v1';
 const AI_STORAGE_KEY = 'sika.ai.v1'; // ancienne clé globale (migration)
 const DEMO_USER_ID = 'demo';
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.0';
 let CURRENCY = 'FCFA';
 const CURRENCIES = ['FCFA', 'MAD', 'EUR', 'USD', 'GHS', 'NGN'];
 // Valeur approximative d'une unité en FCFA : sert uniquement à adapter les seuils
@@ -907,7 +907,7 @@ function setAuthError(element, message) {
 }
 
 function clearAuthErrors() {
-  ['#authLoginError', '#authSignupError', '#onboardingError'].forEach(selector => {
+  ['#authLoginError', '#authSignupError', '#authRecoverError', '#onboardingError'].forEach(selector => {
     const element = $(selector);
     if (element) {
       element.hidden = true;
@@ -920,6 +920,33 @@ function setButtonBusy(button, busy) {
   if (!button) return;
   button.disabled = Boolean(busy);
   button.classList.toggle('is-busy', Boolean(busy));
+}
+
+/* La clé de données du compte est verrouillée deux fois : par le mot de passe
+   et par le code de récupération. L'un ou l'autre permet de la retrouver. */
+async function setRecoveryLock(account, dataKey) {
+  const code = Vault.newRecoveryCode();
+  account.rcSalt = Vault.randomSalt();
+  account.rcIterations = Vault.ITERATIONS;
+  const recoveryKey = await Vault.deriveKey(Vault.normalizeRecoveryCode(code), account.rcSalt, account.rcIterations);
+  account.keyWrapRc = await Vault.wrapKey(recoveryKey, dataKey);
+  account.recoveryCreatedAt = new Date().toISOString();
+  return code;
+}
+
+async function attachKeyLocks(account, passwordKey, dataKey) {
+  account.keyWrapPw = await Vault.wrapKey(passwordKey, dataKey);
+  return setRecoveryLock(account, dataKey);
+}
+
+async function setAccountPassword(account, password) {
+  account.salt = randomHex(16);
+  account.method = 'pbkdf2';
+  account.iterations = 120000;
+  account.hash = await hashPassword(password, account.salt, account.iterations, account.method);
+  account.encSalt = Vault.randomSalt();
+  account.encIterations = Vault.ITERATIONS;
+  return Vault.deriveKey(password, account.encSalt, account.encIterations);
 }
 
 async function createAccount(identifier, password) {
@@ -946,7 +973,13 @@ async function createAccount(identifier, password) {
     createdAt: new Date().toISOString(),
     lastLoginAt: new Date().toISOString()
   };
-  const key = Vault.supported ? await Vault.deriveKey(password, encSalt, Vault.ITERATIONS) : null;
+  let key = null;
+  let recoveryCode = '';
+  if (Vault.supported) {
+    const passwordKey = await Vault.deriveKey(password, encSalt, Vault.ITERATIONS);
+    key = await Vault.generateDataKey();
+    recoveryCode = await attachKeyLocks(account, passwordKey, key);
+  }
   accounts.push(account);
   if (!writeAccounts(accounts)) throw new Error('Impossible de créer le compte.');
   // Un nouveau compte démarre toujours avec un espace vide : aucune donnée
@@ -959,7 +992,7 @@ async function createAccount(identifier, password) {
   writeSession(activeSession);
   if (key) await Vault.remember(account.id, key);
   await persistState(true);
-  return { needsOnboarding: true };
+  return { needsOnboarding: true, recoveryCode };
 }
 
 async function loginWithPassword(identifier, password) {
@@ -975,16 +1008,21 @@ async function loginWithPassword(identifier, password) {
     account.encSalt = Vault.randomSalt();
     account.encIterations = Vault.ITERATIONS;
   }
-  const key = Vault.supported && account.encSalt
+  const passwordKey = Vault.supported && account.encSalt
     ? await Vault.deriveKey(password, account.encSalt, account.encIterations || Vault.ITERATIONS)
     : null;
+  let key = passwordKey;
   let loaded;
   try {
+    if (passwordKey && account.keyWrapPw) key = await Vault.unwrapKey(passwordKey, account.keyWrapPw);
     loaded = await loadAccountState(account.id, key);
   } catch (error) {
     console.warn('Données du compte illisibles', error);
     throw new Error('Impossible d’ouvrir les données de ce compte sur ce navigateur.');
   }
+  // Compte créé avant les codes de récupération : sa clé actuelle devient sa clé de données.
+  let recoveryCode = '';
+  if (key && !account.keyWrapRc) recoveryCode = await attachKeyLocks(account, passwordKey, key);
   account.lastLoginAt = new Date().toISOString();
   writeAccounts(accounts);
   state = loaded.state || createDefaultState();
@@ -996,7 +1034,166 @@ async function loginWithPassword(identifier, password) {
   state.language = SikaI18n.LANGUAGES[state.language] ? state.language : SikaI18n.getLanguage();
   // Ré-enregistre immédiatement : les données encore en clair sont chiffrées.
   await persistState(true);
-  return { needsOnboarding: !state.onboarded };
+  return { needsOnboarding: !state.onboarded, recoveryCode };
+}
+
+/* Mot de passe oublié : le code de récupération ouvre la clé de données,
+   puis un nouveau mot de passe et un nouveau code la verrouillent. */
+async function recoverAccount(identifier, code, newPassword) {
+  const generic = 'Identifiant ou code de récupération incorrect.';
+  const normalized = normalizeIdentifier(identifier);
+  const accounts = readAccounts();
+  const account = accounts.find(entry => entry.identifier === normalized);
+  if (!account || !account.keyWrapRc || !Vault.supported) throw new Error(generic);
+  if (String(newPassword || '').length < 6) throw new Error('Mot de passe trop court (6 caractères minimum).');
+  let key;
+  let loaded;
+  try {
+    const recoveryKey = await Vault.deriveKey(Vault.normalizeRecoveryCode(code), account.rcSalt, account.rcIterations || Vault.ITERATIONS);
+    key = await Vault.unwrapKey(recoveryKey, account.keyWrapRc);
+  } catch (error) {
+    throw new Error(generic);
+  }
+  try {
+    loaded = await loadAccountState(account.id, key);
+  } catch (error) {
+    throw new Error('Impossible d’ouvrir les données de ce compte sur ce navigateur.');
+  }
+  const passwordKey = await setAccountPassword(account, newPassword);
+  const recoveryCode = await attachKeyLocks(account, passwordKey, key);
+  account.lastLoginAt = new Date().toISOString();
+  if (!writeAccounts(accounts)) throw new Error('Impossible d’enregistrer le nouveau mot de passe.');
+  state = loaded.state || createDefaultState();
+  activeSession = { userId: account.id, mode: 'account', identifier: account.identifier };
+  vaultKey = key;
+  aiKeyMemory = await loadAIKeyForUser(account.id, key);
+  writeSession(activeSession);
+  await Vault.remember(account.id, key);
+  await persistState(true);
+  return { needsOnboarding: !state.onboarded, recoveryCode };
+}
+
+async function changePassword(currentPassword, newPassword) {
+  if (!activeSession || activeSession.mode !== 'account' || !vaultKey) throw new Error('Connectez-vous à votre compte pour changer le mot de passe.');
+  const accounts = readAccounts();
+  const account = accounts.find(entry => entry.id === activeSession.userId);
+  if (!account) throw new Error('Compte introuvable sur ce navigateur.');
+  const hash = await hashPassword(currentPassword, account.salt, account.iterations || 120000, account.method || 'pbkdf2');
+  if (hash !== account.hash) throw new Error('Mot de passe actuel incorrect.');
+  if (String(newPassword || '').length < 6) throw new Error('Mot de passe trop court (6 caractères minimum).');
+  const passwordKey = await setAccountPassword(account, newPassword);
+  account.keyWrapPw = await Vault.wrapKey(passwordKey, vaultKey);
+  if (!account.keyWrapRc) await setRecoveryLock(account, vaultKey);
+  if (!writeAccounts(accounts)) throw new Error('Impossible d’enregistrer le nouveau mot de passe.');
+}
+
+async function regenerateRecoveryCode() {
+  if (!activeSession || activeSession.mode !== 'account' || !vaultKey) return '';
+  const accounts = readAccounts();
+  const account = accounts.find(entry => entry.id === activeSession.userId);
+  if (!account) return '';
+  const code = await setRecoveryLock(account, vaultKey);
+  if (!writeAccounts(accounts)) throw new Error('Impossible d’enregistrer le nouveau code.');
+  return code;
+}
+
+/* ---------- Code de récupération, mot de passe, sauvegarde ---------- */
+function showRecoveryCode(code) {
+  if (!code) return;
+  const dialog = $('#recoveryDialog');
+  const value = $('#recoveryCodeValue');
+  if (!dialog || !value) return;
+  value.textContent = code;
+  if (!dialog.open) dialog.showModal();
+}
+
+function closeRecoveryCode() {
+  const value = $('#recoveryCodeValue');
+  if (value) value.textContent = '';
+  closeDialog('recoveryDialog');
+}
+
+function openPasswordDialog() {
+  const dialog = $('#passwordDialog');
+  const form = $('#passwordForm');
+  if (!dialog || !form) return;
+  form.reset();
+  $('#passwordFormError').hidden = true;
+  if (!dialog.open) dialog.showModal();
+  setTimeout(() => $('#currentPassword')?.focus(), 80);
+}
+
+async function savePasswordForm() {
+  const errorElement = $('#passwordFormError');
+  const button = $('#passwordSubmitButton');
+  errorElement.hidden = true;
+  const current = $('#currentPassword').value;
+  const next = $('#newPassword').value;
+  const confirmation = $('#newPasswordConfirm').value;
+  if (String(next).length < 6) return showFormError(errorElement, 'Mot de passe trop court (6 caractères minimum).');
+  if (next !== confirmation) return showFormError(errorElement, 'Les mots de passe ne correspondent pas.');
+  setButtonBusy(button, true);
+  try {
+    await changePassword(current, next);
+    $('#passwordForm').reset();
+    closeDialog('passwordDialog');
+    showToast('Mot de passe changé', 'Utilisez-le à votre prochaine connexion.');
+  } catch (error) {
+    showFormError(errorElement, error.message);
+  } finally {
+    setButtonBusy(button, false);
+  }
+}
+
+async function createNewRecoveryCode() {
+  if (!window.confirm(SikaI18n.tr('Créer un nouveau code de récupération ?\n\nL’ancien code ne fonctionnera plus.'))) return;
+  try {
+    showRecoveryCode(await regenerateRecoveryCode());
+  } catch (error) {
+    showToast('Code non créé', error.message, 'error');
+  }
+}
+
+/* Importe une sauvegarde JSON exportée depuis TrackMoney dans le compte connecté. */
+async function importBackupFile(file) {
+  if (!file || !state) return;
+  if (!activeSession || activeSession.mode !== 'account') {
+    showToast('Import impossible', 'Créez un compte pour importer une sauvegarde.', 'error');
+    return;
+  }
+  if (file.size > 25 * 1024 * 1024) {
+    showToast('Fichier trop volumineux', 'Choisissez une sauvegarde de moins de 25 Mo.', 'error');
+    return;
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(await file.text());
+  } catch (error) {
+    parsed = null;
+  }
+  const { application, version, exportedAt, ...data } = parsed && typeof parsed === 'object' ? parsed : {};
+  const candidate = ['TrackMoney', 'Sika'].includes(application) ? normalizeLoadedState(data, activeSession.userId) : null;
+  if (!candidate) {
+    showToast('Sauvegarde non reconnue', 'Choisissez un fichier de sauvegarde exporté depuis TrackMoney (.json).', 'error');
+    return;
+  }
+  candidate.documents.forEach(doc => {
+    if (doc.image && !/^data:image\//.test(String(doc.image))) doc.image = '';
+  });
+  const message = SikaI18n.trf('Remplacer les données de ce compte par cette sauvegarde ?\n\n{transactions} opérations et {documents} documents seront importés. Les données actuelles de ce compte seront remplacées.', {
+    transactions: candidate.transactions.length,
+    documents: candidate.documents.length
+  });
+  if (!window.confirm(message)) return;
+  candidate.onboarded = true;
+  state = candidate;
+  agentState.analysis = '';
+  agentState.report = '';
+  agentState.chat = [];
+  applyStatePreferences();
+  const saved = await persistState();
+  switchView('overview');
+  if (saved) showToast('Sauvegarde importée', SikaI18n.trf('{transactions} opérations et {documents} documents.', { transactions: state.transactions.length, documents: state.documents.length }));
 }
 
 function startDemoSession() {
@@ -1075,9 +1272,9 @@ function updateAuthLanguageSelects() {
 }
 
 function switchAuthTab(tab) {
-  authTab = tab === 'signup' ? 'signup' : 'login';
+  authTab = ['signup', 'recover'].includes(tab) ? tab : 'login';
   $$('.auth-tab').forEach(button => {
-    const active = button.dataset.authTab === authTab;
+    const active = button.dataset.authTab === (authTab === 'recover' ? 'login' : authTab);
     button.classList.toggle('is-active', active);
     button.setAttribute('aria-selected', active ? 'true' : 'false');
   });
@@ -1085,12 +1282,17 @@ function switchAuthTab(tab) {
   const signupForm = $('#authSignupForm');
   if (loginForm) loginForm.hidden = authTab !== 'login';
   if (signupForm) signupForm.hidden = authTab !== 'signup';
+  const recoverForm = $('#authRecoverForm');
+  if (recoverForm) recoverForm.hidden = authTab !== 'recover';
   const title = $('#authTitle');
   const subtitle = $('#authSubtitle');
-  if (title) title.textContent = SikaI18n.tr(authTab === 'login' ? 'Se connecter' : 'Créer un compte');
-  if (subtitle) subtitle.textContent = SikaI18n.tr(authTab === 'login'
-    ? 'Accédez à vos chiffres, vos documents et votre dossier.'
-    : 'Quelques secondes suffisent pour commencer.');
+  const texts = {
+    login: ['Se connecter', 'Accédez à vos chiffres, vos documents et votre dossier.'],
+    signup: ['Créer un compte', 'Quelques secondes suffisent pour commencer.'],
+    recover: ['Mot de passe oublié', 'Votre code de récupération vous permet de choisir un nouveau mot de passe.']
+  }[authTab];
+  if (title) title.textContent = SikaI18n.tr(texts[0]);
+  if (subtitle) subtitle.textContent = SikaI18n.tr(texts[1]);
   clearAuthErrors();
 }
 
@@ -1212,7 +1414,9 @@ function wipeRenderedData() {
     const element = $(selector);
     if (element) element.innerHTML = '';
   });
-  ['#transactionForm', '#debtForm', '#authLoginForm', '#authSignupForm', '#onboardingForm'].forEach(selector => $(selector)?.reset());
+  ['#transactionForm', '#debtForm', '#authLoginForm', '#authSignupForm', '#authRecoverForm', '#onboardingForm', '#passwordForm'].forEach(selector => $(selector)?.reset());
+  const recoveryValue = $('#recoveryCodeValue');
+  if (recoveryValue) recoveryValue.textContent = '';
   [['#sidebarBusinessName', 'Mon commerce'], ['#sidebarBusinessCity', ''], ['#sidebarUserName', 'Commerçant'],
     ['#topbarUserName', 'Commerçant'], ['#sidebarBusinessAvatar', 'TM'], ['#sidebarUserAvatar', 'TM'],
     ['#topbarUserAvatar', 'TM'], ['#navTransactionCount', '0']].forEach(([selector, value]) => {
@@ -1281,6 +1485,7 @@ async function handleLoginSubmit(event) {
     showToast('Connexion réussie', 'Bon retour sur TrackMoney.');
     if (result.needsOnboarding) showOnboarding();
     else enterApp();
+    showRecoveryCode(result.recoveryCode);
   } catch (error) {
     setAuthError(errorElement, error.message);
   } finally {
@@ -1314,6 +1519,35 @@ async function handleSignupSubmit(event) {
     showToast('Compte créé', 'Votre espace commerçant est prêt.');
     if (result.needsOnboarding) showOnboarding();
     else enterApp();
+    showRecoveryCode(result.recoveryCode);
+  } catch (error) {
+    setAuthError(errorElement, error.message);
+  } finally {
+    setButtonBusy(button, false);
+  }
+}
+
+async function handleRecoverSubmit(event) {
+  event.preventDefault();
+  const identifier = $('#recoverIdentifier')?.value || '';
+  const code = $('#recoverCode')?.value || '';
+  const password = $('#recoverPassword')?.value || '';
+  const confirmation = $('#recoverConfirm')?.value || '';
+  const errorElement = $('#authRecoverError');
+  const button = event.target.querySelector('button[type="submit"]');
+  clearAuthErrors();
+  if (!isValidIdentifier(normalizeIdentifier(identifier))) return setAuthError(errorElement, 'Indiquez un e-mail ou un numéro de téléphone valide.');
+  if (Vault.normalizeRecoveryCode(code).length !== 16) return setAuthError(errorElement, 'Le code de récupération contient 16 caractères (ex. TM-7K2P-9QXA-4MFD-8HRT).');
+  if (String(password).length < 6) return setAuthError(errorElement, 'Mot de passe trop court (6 caractères minimum).');
+  if (password !== confirmation) return setAuthError(errorElement, 'Les mots de passe ne correspondent pas.');
+  setButtonBusy(button, true);
+  try {
+    const result = await recoverAccount(identifier, code, password);
+    $('#authRecoverForm')?.reset();
+    showToast('Mot de passe changé', 'Toutes vos données sont là.');
+    if (result.needsOnboarding) showOnboarding();
+    else enterApp();
+    showRecoveryCode(result.recoveryCode);
   } catch (error) {
     setAuthError(errorElement, error.message);
   } finally {
@@ -1366,6 +1600,20 @@ function bindAuthEvents() {
   });
   $('#authLoginForm')?.addEventListener('submit', handleLoginSubmit);
   $('#authSignupForm')?.addEventListener('submit', handleSignupSubmit);
+  $('#authRecoverForm')?.addEventListener('submit', handleRecoverSubmit);
+  $('#forgotPasswordLink')?.addEventListener('click', () => {
+    const typed = $('#loginIdentifier')?.value || '';
+    switchAuthTab('recover');
+    const field = $('#recoverIdentifier');
+    if (field && typed) field.value = typed;
+    setTimeout(() => $(typed ? '#recoverCode' : '#recoverIdentifier')?.focus(), 60);
+  });
+  $('#backToLoginLink')?.addEventListener('click', () => switchAuthTab('login'));
+  $('#recoveryDoneButton')?.addEventListener('click', closeRecoveryCode);
+  $('#recoveryCopyButton')?.addEventListener('click', async () => {
+    const code = $('#recoveryCodeValue')?.textContent || '';
+    if (code && await copyTextToClipboard(code)) showToast('Code copié', 'Gardez-le dans un endroit sûr.');
+  });
   $('#demoButton')?.addEventListener('click', handleDemoClick);
   $('#onboardingForm')?.addEventListener('submit', handleOnboardingSubmit);
   document.addEventListener('change', event => {
@@ -5671,7 +5919,9 @@ function renderSettings() {
           <div class="account-actions">
             ${activeSession?.mode === 'demo'
               ? `<button type="button" class="btn btn-secondary btn-sm" data-action="exit-demo">${icon('log-out', 'icon-sm')} Quitter la démo</button>`
-              : `<button type="button" class="btn btn-secondary btn-sm" data-action="logout">${icon('log-out', 'icon-sm')} Se déconnecter</button>`}
+              : `<button type="button" class="btn btn-secondary btn-sm" data-action="change-password">${icon('lock', 'icon-sm')} Changer le mot de passe</button>
+                 <button type="button" class="btn btn-secondary btn-sm" data-action="new-recovery-code">${icon('shield', 'icon-sm')} Nouveau code de récupération</button>
+                 <button type="button" class="btn btn-secondary btn-sm" data-action="logout">${icon('log-out', 'icon-sm')} Se déconnecter</button>`}
           </div>
           <div class="settings-note">${icon('shield')} Vos données sont chiffrées avec votre mot de passe et séparées des autres comptes. Un nouveau compte démarre toujours vide.</div>
         </section>
@@ -5687,6 +5937,12 @@ function renderSettings() {
               <span class="data-action-copy"><strong>Exporter toutes mes données</strong><small>${state.transactions.length} opération${state.transactions.length > 1 ? 's' : ''} · ${state.documents.length} document${state.documents.length > 1 ? 's' : ''} (JSON)</small></span>
               ${icon('chevron-right')}
             </button>
+            ${activeSession?.mode === 'account' ? `<button type="button" class="data-action" data-action="import-backup">
+              <span class="data-action-icon">${icon('upload')}</span>
+              <span class="data-action-copy"><strong>Importer une sauvegarde</strong><small>Fichier JSON exporté depuis TrackMoney</small></span>
+              ${icon('chevron-right')}
+            </button>
+            <input type="file" id="importBackupInput" accept="application/json,.json" hidden>` : ''}
             <button type="button" class="data-action" data-action="export-csv-all">
               <span class="data-action-icon">${icon('receipt')}</span>
               <span class="data-action-copy"><strong>Exporter le journal de caisse</strong><small>Fichier CSV compatible tableur</small></span>
@@ -6137,6 +6393,15 @@ function handleGlobalClick(event) {
       case 'logout':
         logoutUser();
         break;
+      case 'change-password':
+        openPasswordDialog();
+        break;
+      case 'new-recovery-code':
+        createNewRecoveryCode();
+        break;
+      case 'import-backup':
+        $('#importBackupInput')?.click();
+        break;
       case 'exit-demo':
         exitDemo();
         break;
@@ -6204,6 +6469,12 @@ function handleGlobalChange(event) {
     fillPaymentFor(target.value);
     return;
   }
+  if (target.id === 'importBackupInput') {
+    const file = target.files && target.files[0];
+    target.value = '';
+    importBackupFile(file);
+    return;
+  }
   if (target.name === 'type' && target.closest('#transactionForm')) {
     const selected = target.value;
     const currentId = $('#txId').value;
@@ -6260,6 +6531,9 @@ function handleGlobalSubmit(event) {
   } else if (formId === 'debtForm') {
     event.preventDefault();
     saveDueForm();
+  } else if (formId === 'passwordForm') {
+    event.preventDefault();
+    savePasswordForm();
   } else if (formId === 'contactForm') {
     event.preventDefault();
     saveContactForm();
