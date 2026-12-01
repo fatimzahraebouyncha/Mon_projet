@@ -1368,3 +1368,34 @@ dialog.modal[open] .modal-shell { animation: modal-in .28s var(--ease) both; }
   .partner-item-buttons { grid-column: 1 / -1; justify-content: flex-end; }
   .welcome-card { padding: 18px; }
 }
+
+/* Code de récupération et liens d'authentification */
+.auth-link {
+  display: block;
+  margin: 12px auto 0;
+  padding: 4px 8px;
+  border: 0;
+  background: none;
+  color: var(--green);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.recovery-text { color: var(--ink-soft); }
+.recovery-code {
+  margin: 14px 0 8px;
+  padding: 16px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface-soft);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-align: center;
+  direction: ltr;
+  user-select: all;
+}
+.recovery-warning { color: var(--amber-deep); font-size: 13px; font-weight: 600; text-align: center; }
+.account-actions { display: flex; flex-wrap: wrap; gap: 8px; }
