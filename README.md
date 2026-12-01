@@ -108,8 +108,22 @@ Le cloisonnement ne se limite pas à l'affichage, il est appliqué au **niveau d
 - **Devise** : FCFA, MAD, EUR, USD, GHS ou NGN. Les montants gardent leurs centimes
   (12,50 MAD s'affiche 12,50).
 
-> **Limite à connaître** : un mot de passe oublié ne peut pas être récupéré (il n'y a pas de
-> serveur) et les données d'un compte restent sur l'appareil où il a été créé.
+- **Code de récupération** : à la création du compte (ou à la première connexion d'un compte
+  existant), l'application affiche une seule fois un code du type `TM-7K2P-9QXA-4MFD-8HRT`.
+  En cas d'oubli : **Mot de passe oublié ?** → identifiant + code → nouveau mot de passe ;
+  toutes les données sont conservées et un nouveau code est donné (l'ancien ne fonctionne
+  plus). Techniquement, la clé de données du compte est verrouillée deux fois : par le mot
+  de passe et par le code.
+- **Changer le mot de passe** et **créer un nouveau code** : Paramètres → Compte.
+- **Sauvegarde** : Paramètres → Mes données → exporter (fichier JSON) puis **Importer une
+  sauvegarde** sur un autre appareil ou un autre compte. Le fichier contient toutes les
+  données en clair : à garder en lieu sûr.
+
+> **Limite à connaître** : sans le mot de passe **et** sans le code de récupération, les
+> données ne peuvent pas être récupérées (il n'y a pas de serveur). Pour une utilisation
+> quotidienne par de vrais commerçants, l'étape suivante serait des comptes en ligne avec une
+> base de données (par exemple Supabase) : réinitialisation par e-mail, accès depuis
+> plusieurs appareils et sauvegarde en ligne.
 
 ## Clients, fournisseurs et paiements
 
@@ -321,5 +335,5 @@ mon_projet/
 └── README.md
 ```
 
-Application : **TrackMoney 2.0.0** · comptes chiffrés et isolés, trois langues, devise au choix,
+Application : **TrackMoney 2.1.0** · comptes chiffrés et isolés, trois langues, devise au choix,
 clients & fournisseurs, données de démonstration relatives à la date du jour.
